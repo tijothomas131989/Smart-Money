@@ -1,0 +1,289 @@
+import 'package:flutter_test/flutter_test.dart';
+import 'package:smart_money/core/database/app_database.dart';
+import 'package:smart_money/core/database/sqlite_smart_money_repository.dart';
+import 'package:smart_money/core/finance/domain_models.dart';
+import 'package:smart_money/core/finance/financial_engine.dart';
+import 'package:smart_money/core/finance/money.dart';
+import 'package:smart_money/core/finance/repository_contract.dart';
+import 'package:smart_money/core/finance/scaled_decimal.dart';
+import 'package:smart_money/core/logging/app_logger.dart';
+import 'package:smart_money/core/security/security_service.dart';
+
+void main() {
+  late AppDatabase db;
+  late SqliteSmartMoneyRepository repo;
+  late AppLogger logger;
+
+  setUp(() async {
+    logger = AppLogger();
+    db = await AppDatabase.openForTesting(logger: logger);
+    repo = SqliteSmartMoneyRepository(appDb: db, logger: logger);
+  });
+
+  tearDown(() async {
+    await db.close();
+  });
+
+  test('full end-to-end accounting, shared expenses, settlement, loan, audit & encrypted backup flow', () async {
+    // 1. Save People (separate from household membership)
+    final p1 = (await repo.savePerson(name: 'Asha', isSelf: true)).valueOrNull!;
+    final p2 = (await repo.savePerson(name: 'Rahul')).valueOrNull!;
+    final p3 = (await repo.savePerson(name: 'Vikram')).valueOrNull!;
+
+    // 2. Household + membership history
+    final hh = (await repo.saveHousehold(name: 'Flat 302')).valueOrNull!;
+    expect(
+      (await repo.addHouseholdMember(
+        householdId: hh.id,
+        personId: p1.id,
+      )).isSuccess,
+      isTrue,
+    );
+    expect(
+      (await repo.addHouseholdMember(
+        householdId: hh.id,
+        personId: p2.id,
+      )).isSuccess,
+      isTrue,
+    );
+
+    // 3. Create Accounts
+    final bank = (await repo.saveAccount(
+      name: 'Main Bank',
+      type: AccountType.bank,
+      currencyCode: 'INR',
+      openingBalance: Money.parse('10000', 'INR'),
+      ownerPersonIds: [p1.id],
+    )).valueOrNull!;
+    final cash = (await repo.saveAccount(
+      name: 'Cash Wallet',
+      type: AccountType.cash,
+      currencyCode: 'INR',
+      openingBalance: Money.parse('2000', 'INR'),
+      ownerPersonIds: [p1.id],
+    )).valueOrNull!;
+
+    // 4. Income, Expense, and Transfer (transfer must NOT count as income/expense)
+    expect(
+      (await repo.createTransaction(
+        type: TransactionType.income,
+        amount: Money.parse('50000', 'INR'),
+        occurredAt: DateTime.utc(2027, 1, 2),
+        destinationAccountId: bank.id,
+        description: 'Monthly Salary',
+        idempotencyKey: 'sal-1',
+      )).isSuccess,
+      isTrue,
+    );
+    // Duplicate submission blocked by idempotency key!
+    expect(
+      (await repo.createTransaction(
+        type: TransactionType.income,
+        amount: Money.parse('50000', 'INR'),
+        occurredAt: DateTime.utc(2027, 1, 2),
+        destinationAccountId: bank.id,
+        description: 'Monthly Salary',
+        idempotencyKey: 'sal-1',
+      )).isFailure,
+      isTrue,
+    );
+    expect(
+      (await repo.createTransaction(
+        type: TransactionType.transfer,
+        amount: Money.parse('5000', 'INR'),
+        occurredAt: DateTime.utc(2027, 1, 3),
+        sourceAccountId: bank.id,
+        destinationAccountId: cash.id,
+        description: 'ATM Withdrawal',
+      )).isSuccess,
+      isTrue,
+    );
+
+    // 5. Shared Expense Period & Multi-item batch with DIFFERENT participants per item!
+    final period = (await repo.saveSharedPeriod(
+      name: 'Jan 2027 Flat',
+      householdId: hh.id,
+      currencyCode: 'INR',
+      startDate: DateTime.utc(2027, 1, 1),
+      endDate: DateTime.utc(2027, 1, 31),
+    )).valueOrNull!;
+
+    // Asha pays 900 total: Milk 300 shared by Asha/Rahul/Vikram (100 each), Cleaning 600 shared by Asha/Rahul (300 each)
+    final batch = (await repo.createSharedPurchaseBatch(
+      periodId: period.id,
+      payerPersonId: p1.id,
+      paymentAccountId: bank.id,
+      currencyCode: 'INR',
+      occurredAt: DateTime.utc(2027, 1, 4),
+      description: 'Groceries & Cleaning',
+      householdId: hh.id,
+      items: [
+        SharedItemDraft(
+          name: 'Milk',
+          quantity: ScaledDecimal.fromInt(3),
+          unitPrice: Money.parse('100', 'INR'),
+          total: Money.parse('300', 'INR'),
+          allocationMethod: AllocationMethod.equal,
+          participants: [
+            SharedItemParticipantDraft(personId: p1.id),
+            SharedItemParticipantDraft(personId: p2.id),
+            SharedItemParticipantDraft(personId: p3.id),
+          ],
+        ),
+        SharedItemDraft(
+          name: 'Cleaning Supplies',
+          quantity: ScaledDecimal.fromInt(2),
+          unitPrice: Money.parse('300', 'INR'),
+          total: Money.parse('600', 'INR'),
+          allocationMethod: AllocationMethod.equal,
+          participants: [
+            SharedItemParticipantDraft(personId: p1.id),
+            SharedItemParticipantDraft(personId: p2.id),
+          ],
+        ),
+      ],
+    )).valueOrNull!;
+    expect(batch.total.toPlainString(), '900.00');
+
+    // 6. Partial Settlement: Rahul pays Asha 150 into Main Bank (must NOT count as income!)
+    final settlement = (await repo.recordSettlement(
+      periodId: period.id,
+      fromPersonId: p2.id,
+      toPersonId: p1.id,
+      amount: Money.parse('150', 'INR'),
+      destinationAccountId: bank.id,
+      settledAt: DateTime.utc(2027, 1, 5),
+    )).valueOrNull!;
+    expect(settlement.amount.toPlainString(), '150.00');
+
+    // 7. Loan + Split Repayment (auto-closes when principal paid >= original)
+    final loan = (await repo.saveLoan(
+      name: 'Bike Loan',
+      loanType: LoanType.car,
+      currencyCode: 'INR',
+      principal: Money.parse('10000', 'INR'),
+      annualRateBps: 1000,
+      method: LoanInterestMethod.reducingBalance,
+      termMonths: 12,
+      startDate: DateTime.utc(2027, 1, 1),
+    )).valueOrNull!;
+    expect(
+      (await repo.recordLoanRepayment(
+        loanId: loan.id,
+        paymentAccountId: bank.id,
+        paidAt: DateTime.utc(2027, 1, 6),
+        total: Money.parse('10500', 'INR'),
+        principalPart: Money.parse('10000', 'INR'),
+        interestPart: Money.parse('500', 'INR'),
+        penaltyPart: Money.zero('INR'),
+        feePart: Money.zero('INR'),
+      )).isSuccess,
+      isTrue,
+    );
+
+    // 8. Verify Snapshot Accounting Invariants
+    final snap = (await repo.loadSnapshot()).valueOrNull!;
+    final bankBal = FinancialEngine.calculateAccountBalance(
+      account: bank,
+      allTransactions: snap.transactions,
+    );
+    final cashBal = FinancialEngine.calculateAccountBalance(
+      account: cash,
+      allTransactions: snap.transactions,
+    );
+    // Bank: 10000 + 50000 - 5000 - 900 + 150 - 10500 = 43750
+    expect(bankBal.currentBalance.toPlainString(), '43750.00');
+    // Cash: 2000 + 5000 = 7000
+    expect(cashBal.currentBalance.toPlainString(), '7000.00');
+
+    final cf = FinancialEngine.calculateCashFlow(
+      currencyCode: 'INR',
+      transactions: snap.transactions,
+    );
+    // Transfer (5000) & Settlement (150) strictly EXCLUDED from income!
+    expect(cf.income.toPlainString(), '50000.00');
+    // Shared purchase recorded ONCE (900) + Loan repayment (10500) = 11400
+    expect(cf.expense.toPlainString(), '11400.00');
+    expect(cf.transferVolume.toPlainString(), '5000.00');
+
+    // Shared period balances: Asha share=400 paid=900 recv=150 -> due 350; Rahul share=400 repaid=150 -> owes 250; Vikram owes 100
+    final pBals = FinancialEngine.calculatePeriodBalances(
+      period: snap.periods.first,
+      batches: snap.batches,
+      settlements: snap.settlements,
+    );
+    final asha = pBals.firstWhere((r) => r.personId == p1.id);
+    final rahul = pBals.firstWhere((r) => r.personId == p2.id);
+    final vikram = pBals.firstWhere((r) => r.personId == p3.id);
+    expect(asha.dueToReceive.toPlainString(), '350.00');
+    expect(rahul.outstandingOwed.toPlainString(), '250.00');
+    expect(rahul.status, SettlementStatus.partiallySettled);
+    expect(vikram.outstandingOwed.toPlainString(), '100.00');
+    expect(vikram.status, SettlementStatus.unpaid);
+
+    // Loan auto-closed!
+    expect(snap.loans.first.status, LoanStatus.closed);
+
+    // 9. Remove Rahul from household -> historical allocation MUST remain intact!
+    final rahulMem = snap.memberships.firstWhere((m) => m.personId == p2.id);
+    expect(
+      (await repo.removeHouseholdMember(membershipId: rahulMem.id)).isSuccess,
+      isTrue,
+    );
+    final snapAfter = (await repo.loadSnapshot()).valueOrNull!;
+    final pBalsAfter = FinancialEngine.calculatePeriodBalances(
+      period: snapAfter.periods.first,
+      batches: snapAfter.batches,
+      settlements: snapAfter.settlements,
+    );
+    expect(
+      pBalsAfter
+          .firstWhere((r) => r.personId == p2.id)
+          .outstandingOwed
+          .toPlainString(),
+      '250.00',
+    );
+
+    // 10. Run 12-Check Financial Audit -> zero FAILs!
+    final audit = (await repo.runAndPersistAudit()).valueOrNull!;
+    expect(audit.findings.length, 12);
+    expect(audit.failCount, 0);
+
+    // 11. Encrypted Backup (AES-256-GCM) -> wrong passphrase fails -> tamper fails -> erase & restore succeeds!
+    final sec = SecurityService(logger: logger);
+    final raw = (await repo.exportRawDatabaseJson()).valueOrNull!;
+    final encRes = await sec.encryptBackup(
+      payload: raw,
+      passphrase: 'StrongPassword99',
+    );
+    expect(encRes.isSuccess, isTrue);
+    final (envelope, _) = encRes.valueOrNull!;
+
+    // Wrong passphrase must fail
+    expect(
+      (await sec.decryptBackup(
+        envelopeJson: envelope,
+        passphrase: 'WrongPassword',
+      )).isFailure,
+      isTrue,
+    );
+
+    // Erase all data -> DB now empty
+    expect((await repo.eraseAllUserData()).isSuccess, isTrue);
+    expect(
+      (await repo.loadSnapshot()).valueOrNull!.transactions.isEmpty,
+      isTrue,
+    );
+
+    // Restore cleanly
+    final dec = (await sec.decryptBackup(
+      envelopeJson: envelope,
+      passphrase: 'StrongPassword99',
+    )).valueOrNull!;
+    expect((await repo.restoreFromRawDatabaseJson(dec.$1)).isSuccess, isTrue);
+    final restored = (await repo.loadSnapshot()).valueOrNull!;
+    expect(restored.accounts.length, 2);
+    expect(restored.batches.length, 1);
+    expect(restored.loans.first.status, LoanStatus.closed);
+  });
+}

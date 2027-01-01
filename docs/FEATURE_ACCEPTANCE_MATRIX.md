@@ -1,0 +1,29 @@
+# Smart Money — Feature Acceptance Matrix
+
+Every visible action maps strictly to: `User Action → UI Validation → Use Case → Domain Rules → Repository Contract → SQLite Data Source → Persistent Result → Updated UI → Automated Test`.
+
+| Feature / Destination | Route | Primary / Secondary | Core Capabilities | Accounting / Integrity Rule |
+|---|---|---|---|---|
+| Home | `/home` | Primary Slot 1 | Scope selector (person/household/all), reporting currency, net worth, cash flow, snapshots (accounts, investments, loans, top spending), recent transactions, verified data insights, compact currency converter | Informational converter never mutates records; all totals from `FinancialEngine` |
+| Transactions | `/transactions` | Primary Slot 2 | Search, filter (type, account, category, person, household, currency, date range), sort, edit, safe reversal/audit log, CSV export, linked purchase items | Transfers excluded from income/expense; linked items never double-counted |
+| Accounts | `/accounts` | Primary Slot 3 | All account types (cash, bank, wallet, credit card, personal, professional, investment platform, loan, other), archive/reactivate, owner & household association, **Shared Expenses & Settlements** summary & period list | Account-specific balance rules; owner != household member |
+| Central FAB | Modal Sheet | Primary Slot 4 (Action) | 8 real actions: Add Expense, Add Income, Transfer, Add Purchase/Items, Add Shared Purchase, Add Investment, Add Loan, Record Loan Repayment | Transient state; double-submit guard; preserves tab context |
+| Wealth | `/wealth` | Primary Slot 5 | Investments (5 groupings: Profitable Venture, Share Market, Crypto/Bitcoin, Non-Profitable/Other, Charity/Donation), valuations & ROI; Loans (personal, business, car, house, gold, other) with schedules & repayments | Investment valuation != cash; repayment split across principal/interest/penalty/fee |
+| Analysis | `/analysis` | Primary Slot 6 | 10 real sections: Overview, Cash Flow, Spending, Accounts, Products, Shared Expenses, Investments, Loans, People/Household, Currency Exposure — interactive `fl_chart` + exact tabular figures | Period, scope & currency explicit; no silent mixed-currency sums |
+| Settings | `/settings` | Primary Slot 7 | Profile, reporting currency, locale/date/number format, 10 theme families + Light/Dark toggle, app lock (biometric/PIN), links to People, Households, Categories, Reports, Audit, Notifications, Backup & Restore, Diagnostics, About | Persisted in `app_preferences`; zero data loss on theme switch |
+| People | `/people` | Secondary | CRUD, archive/reactivate, contact info, initials, linked accounts & shared ledger | Removing/archiving never erases historical allocations |
+| Households | `/households` | Secondary | CRUD, archive, membership history with join/leave dates, shared expense summary | Membership never grants automatic ownership |
+| Categories | `/categories` | Secondary | CRUD for income, expense, investment, loan categories; archive | System defaults seeded once; user categories persisted |
+| Account Detail | `/accounts/:id` | Secondary | Balance breakdown, ledger, transfers, reconciliation replay, edit/archive | Live replay check against stored opening balance |
+| Transaction Form / Detail | `/forms/transaction`, `/transactions/:id` | Secondary | Create/edit income, expense, transfer, purchase with line items; reversal history | Atomic SQLite write; duplicate guard |
+| Shared Expense Period Detail | `/shared/periods/:id` | Secondary | Period summary, batches, participant balances, close/reopen (audited) | Closing freezes edits; new period never silently merges |
+| Shared Purchase Form / Detail | `/forms/shared-purchase`, `/shared/batches/:id` | Secondary | Multi-item batch, per-item saved People selection, equal/custom/quantity/item-specific split, live preview, rounding residual display | 1 payer outflow transaction; shares = receivables; atomic commit |
+| Settlement Form / Detail | `/forms/settlement`, `/shared/settlements/:id` | Secondary | Partial/full repayment linked to account movement & batch/period | Settlement clears receivable; never counted as income |
+| Investment Form / Detail | `/forms/investment`, `/wealth/investments/:id` | Secondary | Contributions, valuations with date & source (manual/imported/verified), ROI history | Stale valuations labelled explicitly |
+| Loan Form / Detail / Repayment | `/forms/loan`, `/wealth/loans/:id`, `/forms/loan-repayment` | Secondary | Reducing balance, flat rate, bullet; full schedule; principal/interest/penalty/fee split | Outstanding = P + I + Penalties + Fees |
+| Reports | `/reports` | Secondary | 11 reports with filters, report ID, timestamp, limitations, **real PDF & CSV generation/share** | Same `FinancialEngine` as Home & Analysis |
+| Financial Audit | `/audit` | Secondary | All 12 read-only audit checks with `PASS`/`WARNING`/`FAIL`/`UNAVAILABLE` + evidence | Never mutates records; never fabricates score |
+| Notifications / Reminders | `/notifications` | Secondary | Real derived alerts: upcoming/overdue loan EMIs, unsettled shared balances, stale exchange rates, audit warnings/failures | Derived strictly from DB state |
+| Currency Converter Detail | `/converter` | Secondary | Full multi-currency matrix, refresh live rates, cache provenance | Cached never labelled live; offline truthful |
+| Backup & Restore | `/backup` | Secondary | Encrypted versioned AES-256-GCM JSON backup, passphrase, SHA-256 integrity check, validation before atomic restore, backup history | Explicit confirmation before overwrite |
+| Diagnostics | `/diagnostics` | Secondary | Current Health vs Incident History (version, DB access/integrity, migrations, storage, backup, FX status, audit status, recent redacted errors, platform capability matrix) | Real runtime checks off UI build; redacted logs |
