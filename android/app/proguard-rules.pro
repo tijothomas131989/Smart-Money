@@ -16,6 +16,9 @@
 -keep class com.tekartik.sqflite.** { *; }
 -keep class com.it_nomads.fluttersecurestorage.** { *; }
 
+# Suppress optional Play Core deferred-component references unused by this app
+-dontwarn com.google.android.play.core.**
+
 # Suppress harmless missing optional classes in transitive deps
 -dontwarn com.google.errorprone.annotations.**
 -dontwarn javax.annotation.**
