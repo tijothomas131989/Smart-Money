@@ -1,12 +1,15 @@
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../core/backup/auto_backup_service.dart';
 import '../core/currency/exchange_rate_service.dart';
 import '../core/database/app_database.dart';
 import '../core/design_system/theme/smart_money_theme.dart';
 import '../core/finance/domain_models.dart';
 import '../core/finance/financial_engine.dart';
 import '../core/finance/repository_contract.dart';
+import '../core/finance/user_profile.dart';
+import '../core/finance/welcome_messages.dart';
 import '../core/logging/app_logger.dart';
 import '../core/security/security_service.dart';
 
@@ -34,6 +37,13 @@ final securityServiceProvider = Provider<SecurityService>((ref) {
   return SecurityService(logger: ref.read(appLoggerProvider));
 });
 
+final autoBackupServiceProvider = Provider<AutoBackupService>((ref) {
+  return AutoBackupService(
+    repository: ref.read(smartMoneyRepositoryProvider),
+    logger: ref.read(appLoggerProvider),
+  );
+});
+
 final exchangeRateServiceProvider = Provider<ExchangeRateService>((ref) {
   final service = ExchangeRateService(
     repository: ref.read(smartMoneyRepositoryProvider),
@@ -52,14 +62,29 @@ class SnapshotNotifier extends AsyncNotifier<FinancialSnapshot> {
   Future<FinancialSnapshot> build() async {
     final repo = ref.read(smartMoneyRepositoryProvider);
     final res = await repo.loadSnapshot();
-    return res.fold(onSuccess: (s) => s, onFailure: (f) => throw f);
+    final snap = res.fold(onSuccess: (s) => s, onFailure: (f) => throw f);
+    // Fire-and-forget daily portable backup when due (never blocks startup).
+    Future.microtask(
+      () => ref.read(autoBackupServiceProvider).runIfDueToday(snap),
+    );
+    return snap;
   }
 
-  Future<void> refresh() async {
+  Future<void> refresh({bool syncPreferences = false}) async {
     final repo = ref.read(smartMoneyRepositoryProvider);
     final res = await repo.loadSnapshot();
     res.fold(
-      onSuccess: (s) => state = AsyncData(s),
+      onSuccess: (s) {
+        state = AsyncData(s);
+        if (syncPreferences) {
+          ref
+              .read(themePreferenceProvider.notifier)
+              .syncFromPreferences(s.preferences);
+          ref
+              .read(reportingCurrencyProvider.notifier)
+              .syncFromPreferences(s.preferences);
+        }
+      },
       onFailure: (f) => state = AsyncError(f, StackTrace.current),
     );
   }
@@ -69,6 +94,57 @@ final financialSnapshotProvider =
     AsyncNotifierProvider<SnapshotNotifier, FinancialSnapshot>(
       SnapshotNotifier.new,
     );
+
+// ---------------------------------------------------------------------------
+// User Profile & Home scroll/welcome UI state
+// ---------------------------------------------------------------------------
+
+final userProfileProvider = Provider<UserProfile>((ref) {
+  final snap = ref.watch(financialSnapshotProvider).value;
+  return UserProfile.fromPreferences(snap?.preferences ?? const {});
+});
+
+/// Smooth scroll progress (0.0 expanded → 1.0 collapsed into pinned app bar) on Home.
+class HomeScrollProgressNotifier extends Notifier<double> {
+  @override
+  double build() => 0.0;
+
+  void setProgress(double value) {
+    final clamped = value.clamp(0.0, 1.0);
+    if ((clamped - state).abs() > 0.005 || clamped == 0.0 || clamped == 1.0) {
+      state = clamped;
+    }
+  }
+}
+
+final homeScrollProgressProvider =
+    NotifierProvider<HomeScrollProgressNotifier, double>(
+      HomeScrollProgressNotifier.new,
+    );
+
+/// Tracks which of the 20 personalized welcome messages is shown on Home.
+/// Advances to a different message every time the user visits/returns to Home.
+class HomeWelcomeIndexNotifier extends Notifier<int> {
+  @override
+  int build() {
+    final now = DateTime.now();
+    return (now.millisecond + now.second) % WelcomeMessages.count;
+  }
+
+  void rotate() {
+    // Advance by a coprime step so every visit yields a fresh, non-repeating message.
+    state = (state + 7) % WelcomeMessages.count;
+  }
+}
+
+final homeWelcomeIndexProvider =
+    NotifierProvider<HomeWelcomeIndexNotifier, int>(
+      HomeWelcomeIndexNotifier.new,
+    );
+
+/// Controls whether first-launch onboarding modal prompts for initial balance.
+/// Enabled in production; widget tests may override to false.
+final onboardingPromptEnabledProvider = Provider<bool>((ref) => true);
 
 // ---------------------------------------------------------------------------
 // Persistent Theme & App Scope state (one source of truth)
@@ -93,7 +169,10 @@ class ThemePreferenceNotifier extends Notifier<ThemePreference> {
   @override
   ThemePreference build() {
     final snap = ref.read(financialSnapshotProvider).value;
-    final prefs = snap?.preferences ?? const {};
+    return _fromPrefs(snap?.preferences ?? const {});
+  }
+
+  ThemePreference _fromPrefs(Map<String, String> prefs) {
     final family = SmartMoneyThemeFamily.fromId(prefs['theme_family']);
     final modeStr = prefs['theme_mode'] ?? 'light';
     final mode = switch (modeStr) {
@@ -102,6 +181,10 @@ class ThemePreferenceNotifier extends Notifier<ThemePreference> {
       _ => ThemeMode.light,
     };
     return ThemePreference(family: family, themeMode: mode);
+  }
+
+  void syncFromPreferences(Map<String, String> prefs) {
+    state = _fromPrefs(prefs);
   }
 
   Future<void> setFamily(SmartMoneyThemeFamily family) async {
@@ -157,6 +240,13 @@ class ReportingCurrencyNotifier extends Notifier<String> {
   String build() {
     final snap = ref.read(financialSnapshotProvider).value;
     return snap?.preferences['reporting_currency'] ?? 'INR';
+  }
+
+  void syncFromPreferences(Map<String, String> prefs) {
+    final code = prefs['reporting_currency'];
+    if (code != null && code.trim().isNotEmpty) {
+      state = code.trim().toUpperCase();
+    }
   }
 
   Future<void> setCurrency(String code) async {

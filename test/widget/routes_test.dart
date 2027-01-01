@@ -43,6 +43,7 @@ void main() {
           appDatabaseProvider.overrideWithValue(db),
           smartMoneyRepositoryProvider.overrideWithValue(repo),
           securityServiceProvider.overrideWithValue(_TestSecurity(logger)),
+          onboardingPromptEnabledProvider.overrideWithValue(false),
           financialSnapshotProvider.overrideWith(
             () => _PreloadedSnapshotNotifier(snapshot),
           ),

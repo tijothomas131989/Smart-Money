@@ -9,9 +9,12 @@ import 'package:uuid/uuid.dart';
 
 import '../../../app/providers.dart';
 import '../../../app/shell/smart_money_shell.dart';
+import '../../../core/backup/auto_backup_service.dart';
+import '../../../core/backup/legacy_backup_codec.dart';
 import '../../../core/design_system/components/compact_components.dart';
 import '../../../core/design_system/theme/smart_money_theme.dart';
 import '../../../core/finance/domain_models.dart';
+import '../../settings/presentation/profile_and_backup_widgets.dart';
 
 class BackupPage extends ConsumerStatefulWidget {
   const BackupPage({super.key});
@@ -23,8 +26,10 @@ class BackupPage extends ConsumerStatefulWidget {
 class _BackupPageState extends ConsumerState<BackupPage> {
   final _passCtrl = TextEditingController();
   final _restoreJsonCtrl = TextEditingController();
-  final _restorePassCtrl = TextEditingController();
   List<BackupRecordEntity> _history = const [];
+  bool _autoEnabled = true;
+  String? _lastAutoDate;
+  String? _lastAutoPath;
   bool _busy = false;
   String? _statusMsg;
   String? _error;
@@ -32,24 +37,95 @@ class _BackupPageState extends ConsumerState<BackupPage> {
   @override
   void initState() {
     super.initState();
-    _loadHistory();
+    _loadState();
   }
 
   @override
   void dispose() {
     _passCtrl.dispose();
     _restoreJsonCtrl.dispose();
-    _restorePassCtrl.dispose();
     super.dispose();
   }
 
-  Future<void> _loadHistory() async {
-    final res = await ref.read(smartMoneyRepositoryProvider).getBackupHistory();
+  Future<void> _loadState() async {
+    final repo = ref.read(smartMoneyRepositoryProvider);
+    final histRes = await repo.getBackupHistory();
+    final prefs = (await repo.getPreferences()).valueOrNull ?? const {};
     if (!mounted) return;
-    res.fold(
-      onSuccess: (list) => setState(() => _history = list),
-      onFailure: (_) {},
+    setState(() {
+      _history = histRes.valueOrNull ?? const [];
+      _autoEnabled = prefs[AutoBackupService.prefAutoEnabled] != 'false';
+      _lastAutoDate = prefs[AutoBackupService.prefLastDate];
+      _lastAutoPath = prefs[AutoBackupService.prefLastPath];
+    });
+  }
+
+  Future<void> _exportPortableJson() async {
+    final snap = ref.read(financialSnapshotProvider).value;
+    if (snap == null) return;
+    setState(() {
+      _busy = true;
+      _error = null;
+      _statusMsg = null;
+    });
+    final jsonText = LegacyBackupCodec.exportSnapshotToJson(snap);
+    final fileName = LegacyBackupCodec.buildBackupFileName(DateTime.now());
+    await ref
+        .read(smartMoneyRepositoryProvider)
+        .recordBackupEvent(
+          BackupRecordEntity(
+            id: const Uuid().v4(),
+            operation: 'backup',
+            fileName: fileName,
+            schemaVersion: 1,
+            checksumSha256: 'json-portable',
+            encrypted: false,
+            status: 'success',
+            createdAt: DateTime.now().toUtc(),
+          ),
+        );
+    await SharePlus.instance.share(
+      ShareParams(
+        files: [
+          XFile.fromData(
+            Uint8List.fromList(utf8.encode(jsonText)),
+            mimeType: 'application/json',
+            name: fileName,
+          ),
+        ],
+        subject: 'Smart Money Backup ($fileName)',
+      ),
     );
+    await _loadState();
+    if (mounted) {
+      setState(() {
+        _busy = false;
+        _statusMsg = 'Portable JSON backup exported ($fileName).';
+      });
+    }
+  }
+
+  Future<void> _runAutoBackupNow() async {
+    final snap = ref.read(financialSnapshotProvider).value;
+    if (snap == null) return;
+    setState(() {
+      _busy = true;
+      _error = null;
+      _statusMsg = null;
+    });
+    final saved = await ref
+        .read(autoBackupServiceProvider)
+        .runBackupNow(snap, recordAsDaily: true);
+    await ref.read(financialSnapshotProvider.notifier).refresh();
+    await _loadState();
+    if (mounted) {
+      setState(() {
+        _busy = false;
+        _statusMsg = saved != null
+            ? 'Saved to $saved'
+            : 'Could not write backup file.';
+      });
+    }
   }
 
   Future<void> _createEncryptedBackup() async {
@@ -102,7 +178,7 @@ class _BackupPageState extends ConsumerState<BackupPage> {
         createdAt: DateTime.now().toUtc(),
       ),
     );
-    await _loadHistory();
+    await _loadState();
     await SharePlus.instance.share(
       ShareParams(
         files: [
@@ -119,92 +195,7 @@ class _BackupPageState extends ConsumerState<BackupPage> {
       setState(() {
         _busy = false;
         _statusMsg =
-            'AES-256-GCM encrypted backup created & checksum verified (${checksum.substring(0, 12)}...).';
-      });
-    }
-  }
-
-  Future<void> _restoreBackup() async {
-    final jsonText = _restoreJsonCtrl.text.trim();
-    final pass = _restorePassCtrl.text;
-    if (jsonText.isEmpty || pass.isEmpty) {
-      setState(
-        () => _error =
-            'Paste the encrypted backup content and enter its passphrase.',
-      );
-      return;
-    }
-    final confirm = await showConfirmDialog(
-      context,
-      title: 'Restore Encrypted Backup?',
-      message: 'This verifies the backup integrity first, then replaces your current local database atomically if valid.',
-      confirmLabel: 'Verify & Restore',
-      isDestructive: true,
-    );
-    if (!confirm) return;
-
-    setState(() {
-      _busy = true;
-      _error = null;
-      _statusMsg = null;
-    });
-
-    final repo = ref.read(smartMoneyRepositoryProvider);
-    final decRes = await ref
-        .read(securityServiceProvider)
-        .decryptBackup(envelopeJson: jsonText, passphrase: pass);
-    if (decRes.isFailure) {
-      await repo.recordBackupEvent(
-        BackupRecordEntity(
-          id: const Uuid().v4(),
-          operation: 'restore',
-          fileName: 'pasted_backup.smbak',
-          schemaVersion: 0,
-          checksumSha256: '',
-          encrypted: true,
-          status: 'failed',
-          errorMessage: decRes.failureOrNull!.message,
-          createdAt: DateTime.now().toUtc(),
-        ),
-      );
-      await _loadHistory();
-      if (mounted) {
-        setState(() {
-          _busy = false;
-          _error = decRes.failureOrNull!.message;
-        });
-      }
-      return;
-    }
-
-    final (payload, checksum) = decRes.valueOrNull!;
-    final restoreRes = await repo.restoreFromRawDatabaseJson(payload);
-    if (restoreRes.isFailure) {
-      setState(() {
-        _busy = false;
-        _error = restoreRes.failureOrNull!.message;
-      });
-      return;
-    }
-
-    await repo.recordBackupEvent(
-      BackupRecordEntity(
-        id: const Uuid().v4(),
-        operation: 'restore',
-        fileName: 'restored_backup.smbak',
-        schemaVersion: (payload['schemaVersion'] as int?) ?? 1,
-        checksumSha256: checksum,
-        encrypted: true,
-        status: 'success',
-        createdAt: DateTime.now().toUtc(),
-      ),
-    );
-    await ref.read(financialSnapshotProvider.notifier).refresh();
-    await _loadHistory();
-    if (mounted) {
-      setState(() {
-        _busy = false;
-        _statusMsg = 'Backup verified and restored cleanly.';
+            'AES-256-GCM encrypted backup created (${checksum.substring(0, 12)}...).';
       });
     }
   }
@@ -220,13 +211,84 @@ class _BackupPageState extends ConsumerState<BackupPage> {
         body: ListView(
           padding: const EdgeInsets.all(10),
           children: [
+            // Automatic Daily Backup to Documents/Smart Money/Backup/
             CompactPanel(
               useSelectedGradient: true,
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
+                  SwitchListTile(
+                    contentPadding: EdgeInsets.zero,
+                    dense: true,
+                    title: const Text(
+                      'Automatic Daily Backup',
+                      style: TextStyle(
+                        fontSize: 13.5,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                    subtitle: Text(
+                      'Saves daily JSON to Documents/Smart Money/Backup/',
+                      style: TextStyle(
+                        fontSize: 10.5,
+                        color: tokens.textSecondary,
+                      ),
+                    ),
+                    value: _autoEnabled,
+                    onChanged: (v) async {
+                      await ref.read(autoBackupServiceProvider).setEnabled(v);
+                      setState(() => _autoEnabled = v);
+                    },
+                  ),
+                  if (_lastAutoDate != null)
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: 6),
+                      child: Text(
+                        'Last auto backup: $_lastAutoDate'
+                        '${_lastAutoPath != null ? '\n$_lastAutoPath' : ''}',
+                        style: TextStyle(
+                          fontSize: 10,
+                          color: tokens.textSecondary,
+                        ),
+                      ),
+                    ),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: FilledButton.icon(
+                          onPressed: _busy ? null : _runAutoBackupNow,
+                          icon: const Icon(Icons.save_alt_rounded, size: 16),
+                          label: const Text(
+                            'Save Backup Now',
+                            style: TextStyle(fontSize: 11.5),
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: OutlinedButton.icon(
+                          onPressed: _busy ? null : _exportPortableJson,
+                          icon: const Icon(Icons.share_outlined, size: 16),
+                          label: const Text(
+                            'Share JSON',
+                            style: TextStyle(fontSize: 11.5),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(height: 8),
+
+            // One-tap File Picker Restore (.json & .smbak)
+            CompactPanel(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
                   const Text(
-                    'Create Encrypted Backup',
+                    'Restore From File (.json / .smbak)',
                     style: TextStyle(
                       fontSize: 13.5,
                       fontWeight: FontWeight.w700,
@@ -234,7 +296,108 @@ class _BackupPageState extends ConsumerState<BackupPage> {
                   ),
                   const SizedBox(height: 3),
                   Text(
-                    'Protected with AES-256-GCM + PBKDF2-HMAC-SHA256 (100,000 rounds) and SHA-256 integrity checksum.',
+                    'Pick a Smart Money JSON backup or an encrypted .smbak file. Preview counts before replacing local data.',
+                    style: TextStyle(
+                      fontSize: 10.5,
+                      color: tokens.textSecondary,
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  SizedBox(
+                    width: double.infinity,
+                    child: FilledButton.icon(
+                      onPressed: _busy
+                          ? null
+                          : () async {
+                              setState(() {
+                                _busy = true;
+                                _error = null;
+                                _statusMsg = null;
+                              });
+                              final ok = await importBackupFromFilePicker(
+                                context,
+                                ref,
+                              );
+                              await _loadState();
+                              if (mounted) {
+                                setState(() {
+                                  _busy = false;
+                                  if (ok) {
+                                    _statusMsg = 'Backup imported & all records updated.';
+                                  }
+                                });
+                              }
+                            },
+                      icon: const Icon(Icons.folder_open_rounded, size: 17),
+                      label: const Text('Choose Backup File'),
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  TextField(
+                    controller: _restoreJsonCtrl,
+                    maxLines: 2,
+                    decoration: const InputDecoration(
+                      labelText: 'Or paste backup JSON / .smbak text',
+                      isDense: true,
+                    ),
+                  ),
+                  const SizedBox(height: 6),
+                  SizedBox(
+                    width: double.infinity,
+                    child: OutlinedButton.icon(
+                      onPressed: _busy
+                          ? null
+                          : () async {
+                              final txt = _restoreJsonCtrl.text.trim();
+                              if (txt.isEmpty) {
+                                setState(
+                                  () => _error = 'Paste backup content first.',
+                                );
+                                return;
+                              }
+                              setState(() {
+                                _busy = true;
+                                _error = null;
+                                _statusMsg = null;
+                              });
+                              final ok = await restoreBackupFromRawText(
+                                context,
+                                ref,
+                                rawText: txt,
+                                fileName: 'pasted_backup.json',
+                              );
+                              await _loadState();
+                              if (mounted) {
+                                setState(() {
+                                  _busy = false;
+                                  if (ok) _statusMsg = 'Backup restored.';
+                                });
+                              }
+                            },
+                      icon: const Icon(Icons.restore, size: 16),
+                      label: const Text('Restore Pasted Text'),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(height: 8),
+
+            // Optional AES-256-GCM encrypted backup
+            CompactPanel(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const Text(
+                    'Encrypted Export (.smbak)',
+                    style: TextStyle(
+                      fontSize: 13.5,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                  const SizedBox(height: 3),
+                  Text(
+                    'AES-256-GCM + PBKDF2-HMAC-SHA256 (100,000 rounds) + SHA-256 checksum.',
                     style: TextStyle(
                       fontSize: 10.5,
                       color: tokens.textSecondary,
@@ -246,57 +409,16 @@ class _BackupPageState extends ConsumerState<BackupPage> {
                     obscureText: true,
                     decoration: const InputDecoration(
                       labelText: 'Backup passphrase (min 6 chars) *',
-                    ),
-                  ),
-                  const SizedBox(height: 8),
-                  SizedBox(
-                    width: double.infinity,
-                    child: FilledButton.icon(
-                      onPressed: _busy ? null : _createEncryptedBackup,
-                      icon: const Icon(Icons.lock_outline, size: 17),
-                      label: Text(
-                        _busy ? 'Working...' : 'Export Encrypted Backup',
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-            ),
-            const SizedBox(height: 8),
-            CompactPanel(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  const Text(
-                    'Restore From Encrypted Backup',
-                    style: TextStyle(
-                      fontSize: 13.5,
-                      fontWeight: FontWeight.w700,
-                    ),
-                  ),
-                  const SizedBox(height: 8),
-                  TextField(
-                    controller: _restoreJsonCtrl,
-                    maxLines: 3,
-                    decoration: const InputDecoration(
-                      labelText: 'Paste .smbak backup file contents',
-                    ),
-                  ),
-                  const SizedBox(height: 8),
-                  TextField(
-                    controller: _restorePassCtrl,
-                    obscureText: true,
-                    decoration: const InputDecoration(
-                      labelText: 'Backup passphrase *',
+                      isDense: true,
                     ),
                   ),
                   const SizedBox(height: 8),
                   SizedBox(
                     width: double.infinity,
                     child: OutlinedButton.icon(
-                      onPressed: _busy ? null : _restoreBackup,
-                      icon: const Icon(Icons.restore, size: 17),
-                      label: const Text('Verify Integrity & Restore'),
+                      onPressed: _busy ? null : _createEncryptedBackup,
+                      icon: const Icon(Icons.lock_outline, size: 16),
+                      label: const Text('Export Encrypted .smbak'),
                     ),
                   ),
                 ],
@@ -350,7 +472,7 @@ class _BackupPageState extends ConsumerState<BackupPage> {
                       title: Text(
                         '${r.operation.toUpperCase()} • ${r.fileName}',
                         style: const TextStyle(
-                          fontSize: 12,
+                          fontSize: 11.5,
                           fontWeight: FontWeight.w600,
                         ),
                       ),

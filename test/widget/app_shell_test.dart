@@ -44,6 +44,7 @@ void main() {
             securityServiceProvider.overrideWithValue(
               _UnlockedTestSecurity(logger),
             ),
+            onboardingPromptEnabledProvider.overrideWithValue(false),
             financialSnapshotProvider.overrideWith(
               () => _PreloadedSnapshotNotifier(snapshot),
             ),
@@ -54,8 +55,9 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(find.text('Smart Money'), findsOneWidget);
+      expect(find.text('All records'), findsNothing);
       expect(find.text('Currency Converter'), findsOneWidget);
-      expect(find.text('UNAVAILABLE'), findsOneWidget);
+      expect(find.text('Investments'), findsNothing);
 
       expect(find.text('Home'), findsOneWidget);
       expect(find.text('Accounts'), findsOneWidget);
@@ -93,8 +95,14 @@ void main() {
 
       await tester.tap(find.text('Settings'));
       await tester.pumpAndSettle();
+      expect(find.text('Theme & Appearance'), findsOneWidget);
+      await tester.tap(find.text('Theme & Appearance'));
+      await tester.pumpAndSettle();
       expect(find.text('Pure Violet'), findsOneWidget);
       expect(find.text('Botanical Citrus'), findsOneWidget);
+
+      await tester.tap(find.text('Preferences'));
+      await tester.pumpAndSettle();
       expect(find.text('Date Format'), findsOneWidget);
       expect(find.text('Privacy & About Smart Money'), findsOneWidget);
     },
@@ -121,6 +129,7 @@ void main() {
               securityServiceProvider.overrideWithValue(
                 _UnlockedTestSecurity(logger),
               ),
+              onboardingPromptEnabledProvider.overrideWithValue(false),
               financialSnapshotProvider.overrideWith(
                 () => _PreloadedSnapshotNotifier(snapshot),
               ),

@@ -123,6 +123,24 @@ class _TransactionFormPageState extends ConsumerState<TransactionFormPage> {
                 )
                 .toList();
 
+            final profile = ref.watch(userProfileProvider);
+            final expectedCurrency = profile.effectiveCurrencyForDate(
+              _date,
+              fallbackCurrency: ref.read(reportingCurrencyProvider),
+            );
+            if (_type != TransactionType.income && _sourceAccountId == null) {
+              _sourceAccountId = activeAccounts
+                  .where((a) => a.currencyCode == expectedCurrency)
+                  .firstOrNull
+                  ?.id;
+            }
+            if (_type != TransactionType.expense && _destAccountId == null) {
+              _destAccountId = activeAccounts
+                  .where((a) => a.currencyCode == expectedCurrency)
+                  .firstOrNull
+                  ?.id;
+            }
+
             final selectedAccount = activeAccounts
                 .where(
                   (a) =>
@@ -133,8 +151,7 @@ class _TransactionFormPageState extends ConsumerState<TransactionFormPage> {
                 )
                 .firstOrNull;
             final activeCurrency =
-                selectedAccount?.currencyCode ??
-                activeAccounts.first.currencyCode;
+                selectedAccount?.currencyCode ?? expectedCurrency;
 
             return ListView(
               padding: const EdgeInsets.all(12),
@@ -238,7 +255,29 @@ class _TransactionFormPageState extends ConsumerState<TransactionFormPage> {
                                   lastDate: DateTime(2035),
                                 );
                                 if (picked != null) {
-                                  setState(() => _date = picked);
+                                  final newCurrency = profile
+                                      .effectiveCurrencyForDate(
+                                        picked,
+                                        fallbackCurrency: ref.read(
+                                          reportingCurrencyProvider,
+                                        ),
+                                      );
+                                  final matchingAcc = activeAccounts
+                                      .where(
+                                        (a) => a.currencyCode == newCurrency,
+                                      )
+                                      .firstOrNull;
+                                  setState(() {
+                                    _date = picked;
+                                    if (matchingAcc != null) {
+                                      if (_type == TransactionType.income) {
+                                        _destAccountId = matchingAcc.id;
+                                      } else if (_type ==
+                                          TransactionType.expense) {
+                                        _sourceAccountId = matchingAcc.id;
+                                      }
+                                    }
+                                  });
                                 }
                               },
                               icon: const Icon(Icons.calendar_today, size: 14),

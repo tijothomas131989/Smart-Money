@@ -4,6 +4,7 @@ import 'package:go_router/go_router.dart';
 
 import '../../core/design_system/components/compact_components.dart';
 import '../../core/design_system/theme/smart_money_theme.dart';
+import '../../core/finance/welcome_messages.dart';
 import '../providers.dart';
 
 /// Fixed application chrome shared by all primary tabs.
@@ -23,7 +24,10 @@ class SmartMoneyShell extends ConsumerWidget {
     'Settings',
   ];
 
-  void _onTapTab(int branchIndex) {
+  void _onTapTab(WidgetRef ref, int branchIndex) {
+    if (branchIndex == 0 && navigationShell.currentIndex != 0) {
+      ref.read(homeWelcomeIndexProvider.notifier).rotate();
+    }
     navigationShell.goBranch(
       branchIndex,
       initialLocation: branchIndex == navigationShell.currentIndex,
@@ -45,15 +49,25 @@ class SmartMoneyShell extends ConsumerWidget {
     final notifications = ref.watch(derivedNotificationsProvider);
     final scope = ref.watch(appScopeProvider);
     final snap = ref.watch(financialSnapshotProvider).value;
+    final isHome = idx == 0;
+    final scrollProgress = isHome ? ref.watch(homeScrollProgressProvider) : 0.0;
+    final welcomeIdx = ref.watch(homeWelcomeIndexProvider);
+    final profile = ref.watch(userProfileProvider);
+    final welcomeText = isHome
+        ? _formatWelcome(welcomeIdx, profile.fullName)
+        : null;
 
     return GradientScaffoldBody(
       child: Scaffold(
         backgroundColor: Colors.transparent,
         appBar: _FixedGradientAppBar(
           title: _titles[idx],
-          showLogo: idx == 0,
+          showLogo: isHome,
+          centered: isHome,
+          collapseProgress: scrollProgress,
+          collapsedSubtitle: welcomeText,
           actions: [
-            if (idx == 0 || idx == 1 || idx == 2 || idx == 4)
+            if (idx == 1 || idx == 2 || idx == 4)
               InkWell(
                 borderRadius: BorderRadius.circular(16),
                 onTap: () => _showScopeSheet(
@@ -126,12 +140,15 @@ class SmartMoneyShell extends ConsumerWidget {
         body: navigationShell,
         bottomNavigationBar: _FixedSevenSlotBottomBar(
           currentBranchIndex: idx,
-          onSelectBranch: _onTapTab,
+          onSelectBranch: (b) => _onTapTab(ref, b),
           onFabPressed: () => _showFabMenu(context),
         ),
       ),
     );
   }
+
+  static String _formatWelcome(int index, String fullName) =>
+      WelcomeMessages.formatAt(index, fullName);
 
   void _showScopeSheet(
     BuildContext context,
@@ -256,48 +273,133 @@ class _FixedGradientAppBar extends StatelessWidget
   const _FixedGradientAppBar({
     required this.title,
     this.showLogo = false,
+    this.centered = false,
+    this.collapseProgress = 0.0,
+    this.collapsedSubtitle,
     this.actions = const [],
   });
 
   final String title;
   final bool showLogo;
+  final bool centered;
+  final double collapseProgress;
+  final String? collapsedSubtitle;
   final List<Widget> actions;
 
   @override
-  Size get preferredSize => const Size.fromHeight(50);
+  Size get preferredSize => Size.fromHeight(centered ? 56 : 50);
 
   @override
   Widget build(BuildContext context) {
     final tokens = SmartMoneyTokens.of(context);
+    final t = collapseProgress.clamp(0.0, 1.0);
     return Container(
       decoration: BoxDecoration(gradient: tokens.chromeGradient),
       child: SafeArea(
         bottom: false,
         child: SizedBox(
-          height: 50,
-          child: Row(
-            children: [
-              const SizedBox(width: 12),
-              if (showLogo) ...[
-                const SmartMoneyLogo(size: 30),
-                const SizedBox(width: 8),
-              ],
-              Expanded(
-                child: Text(
-                  title,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    fontSize: 16.5,
-                    fontWeight: FontWeight.w700,
-                    color: tokens.onChrome,
-                    letterSpacing: -0.2,
-                  ),
+          height: centered ? 56 : 50,
+          child: centered
+              ? Stack(
+                  alignment: Alignment.center,
+                  children: [
+                    // Centered logo + title smoothly lifting up as user scrolls down
+                    Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 52),
+                      child: Column(
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Transform.translate(
+                            offset: Offset(0, -1.5 * t),
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              mainAxisAlignment: MainAxisAlignment.center,
+                              children: [
+                                if (showLogo) ...[
+                                  SmartMoneyLogo(size: 28 - (4 * t)),
+                                  const SizedBox(width: 7),
+                                ],
+                                Flexible(
+                                  child: Text(
+                                    title,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(
+                                      fontSize: 16.5 - (1.5 * t),
+                                      fontWeight: FontWeight.w800,
+                                      color: tokens.onChrome,
+                                      letterSpacing: -0.2,
+                                      height: 1.08,
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                          if (collapsedSubtitle != null)
+                            ClipRect(
+                              child: Align(
+                                alignment: Alignment.topCenter,
+                                heightFactor: t,
+                                child: Opacity(
+                                  opacity: t,
+                                  child: Transform.translate(
+                                    offset: Offset(0, 6 * (1 - t)),
+                                    child: Text(
+                                      collapsedSubtitle!,
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      textAlign: TextAlign.center,
+                                      style: TextStyle(
+                                        fontSize: 11,
+                                        fontWeight: FontWeight.w500,
+                                        color: tokens.onChrome.withValues(
+                                          alpha: 0.92,
+                                        ),
+                                        height: 1.2,
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            ),
+                        ],
+                      ),
+                    ),
+                    // Right-aligned notification icon only
+                    Positioned(
+                      right: 0,
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: actions,
+                      ),
+                    ),
+                  ],
+                )
+              : Row(
+                  children: [
+                    const SizedBox(width: 12),
+                    if (showLogo) ...[
+                      const SmartMoneyLogo(size: 30),
+                      const SizedBox(width: 8),
+                    ],
+                    Expanded(
+                      child: Text(
+                        title,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 16.5,
+                          fontWeight: FontWeight.w700,
+                          color: tokens.onChrome,
+                          letterSpacing: -0.2,
+                        ),
+                      ),
+                    ),
+                    ...actions,
+                  ],
                 ),
-              ),
-              ...actions,
-            ],
-          ),
         ),
       ),
     );

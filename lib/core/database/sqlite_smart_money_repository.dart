@@ -4,12 +4,15 @@ import 'dart:io';
 import 'package:sqflite/sqflite.dart';
 import 'package:uuid/uuid.dart';
 
+import '../backup/legacy_backup_codec.dart';
 import '../errors/app_failure.dart';
+import '../finance/country_catalog.dart';
 import '../finance/domain_models.dart';
 import '../finance/financial_engine.dart';
 import '../finance/money.dart';
 import '../finance/repository_contract.dart';
 import '../finance/scaled_decimal.dart';
+import '../finance/user_profile.dart';
 import '../logging/app_logger.dart';
 import 'app_database.dart';
 
@@ -3145,6 +3148,620 @@ class SqliteSmartMoneyRepository implements SmartMoneyRepository {
       return FailureResult(
         DatabaseFailure(
           'Restore failed; existing data was kept intact.',
+          cause: e,
+        ),
+      );
+    }
+  }
+
+  @override
+  Future<Result<Map<String, int>>> importLegacyBackupJson(
+    Map<String, dynamic> payload,
+  ) async {
+    if (!LegacyBackupCodec.isLegacyBackup(payload)) {
+      return const FailureResult(
+        CorruptionFailure('Unrecognized Smart Money JSON backup structure.'),
+      );
+    }
+
+    String initials(String name) {
+      final parts = name
+          .trim()
+          .split(RegExp(r'\s+'))
+          .where((e) => e.isNotEmpty)
+          .toList();
+      if (parts.isEmpty) return 'SM';
+      if (parts.length == 1) {
+        return parts.first
+            .substring(0, parts.first.length >= 2 ? 2 : 1)
+            .toUpperCase();
+      }
+      return '${parts.first[0]}${parts.last[0]}'.toUpperCase();
+    }
+
+    Map<String, dynamic> asMap(Object? r) =>
+        r is Map ? r.map((k, v) => MapEntry(k.toString(), v)) : const {};
+    List<dynamic> asList(Object? r) => r is List ? r : const [];
+
+    try {
+      final settings = asMap(payload['settings']);
+      final profile = asMap(payload['profile']);
+      final housesRaw = asList(payload['houses']);
+      final personsRaw = asList(payload['persons']);
+      final catsRaw = asList(payload['categories']);
+      final txRaw = asList(payload['transactions']);
+      final loansRaw = asList(payload['loans']);
+      final invRaw = asList(payload['investments']);
+
+      final currencyCode = CountryCatalog.resolveCurrencyCode(
+        (settings['currencyCode'] as String?) ??
+            (settings['currencySymbol'] as String?) ??
+            'INR',
+      );
+      final residenceCountry =
+          (profile['currentResidence'] as String?)?.trim().isNotEmpty == true
+          ? (profile['currentResidence'] as String).trim()
+          : ((settings['currencyCountry'] as String?)?.trim().isNotEmpty == true
+                ? (settings['currencyCountry'] as String).trim()
+                : CountryCatalog.primaryForCurrency(currencyCode).name);
+      final originCountry =
+          (profile['countryOfOrigin'] as String?)?.trim().isNotEmpty == true
+          ? (profile['countryOfOrigin'] as String).trim()
+          : residenceCountry;
+      final profileName = (profile['name'] as String?)?.trim() ?? '';
+      final profileEmail = (profile['email'] as String?)?.trim() ?? '';
+      final profilePhone = (profile['phone'] as String?)?.trim() ?? '';
+      final profileAvatar = (profile['avatarUri'] as String?)?.trim() ?? '';
+      final isDark = settings['isDarkTheme'] == true;
+      final themeFamilyId = LegacyBackupCodec.mapThemeNameToFamilyId(
+        settings['themeName'] as String?,
+      );
+
+      final counts = <String, int>{
+        'houses': 0,
+        'people': 0,
+        'categories': 0,
+        'transactions': 0,
+        'loans': 0,
+        'investments': 0,
+      };
+
+      await _db.transaction((txn) async {
+        final nowIso = _nowIso();
+        await txn.execute('PRAGMA foreign_keys = OFF');
+        for (final table in _backupTablesOrdered.reversed) {
+          if (table == 'currencies' || table == 'categories') continue;
+          await txn.delete(table);
+        }
+        await txn.delete('categories', where: 'is_system = 0');
+        await txn.execute('PRAGMA foreign_keys = ON');
+
+        // Ensure base reporting currency exists in currencies table.
+        final spec = CurrencyCatalog.lookup(currencyCode);
+        await txn.insert('currencies', {
+          'code': spec.code,
+          'name': spec.name,
+          'symbol': spec.symbol,
+          'precision': spec.precision,
+          'is_common': spec.isCommon ? 1 : 0,
+        }, conflictAlgorithm: ConflictAlgorithm.ignore);
+
+        // 1. Houses -> households
+        final houseIdByName = <String, String>{};
+        for (final item in housesRaw) {
+          final m = asMap(item);
+          final name = (m['name'] as String?)?.trim() ?? '';
+          if (name.isEmpty) continue;
+          final key = name.toLowerCase();
+          if (houseIdByName.containsKey(key)) continue;
+          final id = _uuid.v4();
+          await txn.insert('households', {
+            'id': id,
+            'name': name,
+            'description': null,
+            'is_active': 1,
+            'created_at': nowIso,
+            'updated_at': nowIso,
+          });
+          houseIdByName[key] = id;
+          counts['houses'] = counts['houses']! + 1;
+        }
+
+        // 2. Persons -> people
+        final personIdByName = <String, String>{};
+        String? selfPersonId;
+        for (final item in personsRaw) {
+          final m = asMap(item);
+          final name = (m['name'] as String?)?.trim() ?? '';
+          if (name.isEmpty) continue;
+          final key = name.toLowerCase();
+          if (personIdByName.containsKey(key)) continue;
+          final id = _uuid.v4();
+          final isSelf =
+              profileName.isNotEmpty && key == profileName.toLowerCase();
+          if (isSelf) selfPersonId = id;
+          await txn.insert('people', {
+            'id': id,
+            'name': name,
+            'initials': initials(name),
+            'phone': isSelf && profilePhone.isNotEmpty ? profilePhone : null,
+            'email': isSelf && profileEmail.isNotEmpty ? profileEmail : null,
+            'notes': null,
+            'is_active': 1,
+            'is_self': isSelf ? 1 : 0,
+            'created_at': nowIso,
+            'updated_at': nowIso,
+          });
+          personIdByName[key] = id;
+          counts['people'] = counts['people']! + 1;
+        }
+        if (selfPersonId == null && profileName.isNotEmpty) {
+          final id = _uuid.v4();
+          selfPersonId = id;
+          await txn.insert('people', {
+            'id': id,
+            'name': profileName,
+            'initials': initials(profileName),
+            'phone': profilePhone.isNotEmpty ? profilePhone : null,
+            'email': profileEmail.isNotEmpty ? profileEmail : null,
+            'notes': null,
+            'is_active': 1,
+            'is_self': 1,
+            'created_at': nowIso,
+            'updated_at': nowIso,
+          });
+          personIdByName[profileName.toLowerCase()] = id;
+          counts['people'] = counts['people']! + 1;
+        }
+
+        // Link self person to every imported household if present.
+        if (selfPersonId != null) {
+          for (final hid in houseIdByName.values) {
+            await txn.insert('household_memberships', {
+              'id': _uuid.v4(),
+              'household_id': hid,
+              'person_id': selfPersonId,
+              'role': 'member',
+              'joined_at': nowIso,
+              'left_at': null,
+              'is_active': 1,
+            });
+          }
+        }
+
+        // 3. Categories (preserve existing system categories, deduplicate case-insensitively)
+        final catIdByKey = <String, String>{};
+        final existingCats = await txn.query('categories');
+        for (final row in existingCats) {
+          final k =
+              '${row['kind']}:${(row['name'] as String).trim().toLowerCase()}';
+          catIdByKey[k] = row['id'] as String;
+        }
+        Future<String> ensureCategory(String name, String kind) async {
+          final clean = name.trim().isEmpty ? 'Other' : name.trim();
+          final key = '$kind:${clean.toLowerCase()}';
+          final existing = catIdByKey[key];
+          if (existing != null) return existing;
+          final id = _uuid.v4();
+          await txn.insert('categories', {
+            'id': id,
+            'name': clean,
+            'kind': kind,
+            'icon_key': kind == 'income' ? 'payments' : 'receipt_long',
+            'is_system': 0,
+            'is_archived': 0,
+            'created_at': nowIso,
+          });
+          catIdByKey[key] = id;
+          counts['categories'] = counts['categories']! + 1;
+          return id;
+        }
+
+        for (final item in catsRaw) {
+          final m = asMap(item);
+          final name = (m['name'] as String?)?.trim() ?? '';
+          if (name.isEmpty) continue;
+          final kind = (m['isIncome'] == true) ? 'income' : 'expense';
+          await ensureCategory(name, kind);
+        }
+
+        // 4. Primary account in backup currency so ledger balances compute accurately
+        final primaryAccountId = _uuid.v4();
+        await txn.insert('accounts', {
+          'id': primaryAccountId,
+          'name': 'Main $currencyCode Account',
+          'type': AccountType.bank.dbValue,
+          'institution': residenceCountry,
+          'currency_code': currencyCode,
+          'opening_balance_minor': '0',
+          'credit_limit_minor': null,
+          'household_id': houseIdByName.values.firstOrNull,
+          'status': AccountStatus.active.dbValue,
+          'notes': 'Created automatically during Smart Money backup import.',
+          'created_at': nowIso,
+          'updated_at': nowIso,
+        });
+        if (selfPersonId != null) {
+          await txn.insert('account_owners', {
+            'account_id': primaryAccountId,
+            'person_id': selfPersonId,
+            'ownership_share_bps': 10000,
+          });
+        }
+
+        // 5. Transactions (Income / Expense / Transfer)
+        DateTime? earliestDate;
+        for (final item in txRaw) {
+          final m = asMap(item);
+          final rawType =
+              (m['type'] as String?)?.trim().toLowerCase() ?? 'expense';
+          final txType = rawType == 'income'
+              ? 'income'
+              : (rawType == 'transfer' ? 'transfer' : 'expense');
+          final amount = LegacyBackupCodec.parseMoney(
+            m['amount'],
+            currencyCode,
+          );
+          if (amount.minorUnits <= BigInt.zero) continue;
+
+          final occurredAt = LegacyBackupCodec.parseEpochMs(m['date']);
+          if (earliestDate == null || occurredAt.isBefore(earliestDate)) {
+            earliestDate = occurredAt;
+          }
+          final createdAt = LegacyBackupCodec.parseEpochMs(
+            m['createdDate'],
+            fallback: occurredAt,
+          );
+          final updatedAt = LegacyBackupCodec.parseEpochMs(
+            m['updatedDate'],
+            fallback: createdAt,
+          );
+
+          final catName = (m['category'] as String?)?.trim() ?? 'Other';
+          final catId = txType == 'transfer'
+              ? null
+              : await ensureCategory(catName, txType);
+
+          final houseName = (m['house'] as String?)?.trim() ?? '';
+          String? houseId;
+          if (houseName.isNotEmpty) {
+            houseId = houseIdByName[houseName.toLowerCase()];
+            if (houseId == null) {
+              houseId = _uuid.v4();
+              await txn.insert('households', {
+                'id': houseId,
+                'name': houseName,
+                'description': null,
+                'is_active': 1,
+                'created_at': nowIso,
+                'updated_at': nowIso,
+              });
+              houseIdByName[houseName.toLowerCase()] = houseId;
+            }
+          }
+
+          final personName = (m['person'] as String?)?.trim() ?? '';
+          String? personId;
+          if (personName.isNotEmpty) {
+            personId = personIdByName[personName.toLowerCase()];
+            if (personId == null) {
+              personId = _uuid.v4();
+              await txn.insert('people', {
+                'id': personId,
+                'name': personName,
+                'initials': initials(personName),
+                'phone': null,
+                'email': null,
+                'notes': null,
+                'is_active': 1,
+                'is_self': 0,
+                'created_at': nowIso,
+                'updated_at': nowIso,
+              });
+              personIdByName[personName.toLowerCase()] = personId;
+            }
+          }
+
+          final desc = (m['description'] as String?)?.trim().isNotEmpty == true
+              ? (m['description'] as String).trim()
+              : catName;
+          final notes = (m['notes'] as String?)?.trim();
+          final txId = _uuid.v4();
+          await txn.insert('transactions', {
+            'id': txId,
+            'type': txType,
+            'amount_minor': amount.minorUnits.toString(),
+            'currency_code': currencyCode,
+            'occurred_at': occurredAt.toIso8601String(),
+            'category_id': catId,
+            'source_account_id': txType == 'income' ? null : primaryAccountId,
+            'destination_account_id': txType == 'income'
+                ? primaryAccountId
+                : null,
+            'person_id': personId,
+            'household_id': houseId,
+            'description': desc,
+            'notes': (notes != null && notes.isNotEmpty) ? notes : null,
+            'idempotency_key': 'legacy_tx_${m['id'] ?? txId}',
+            'linked_batch_id': null,
+            'linked_loan_repayment_id': null,
+            'linked_investment_id': null,
+            'linked_settlement_id': null,
+            'is_reversed': 0,
+            'reversed_by_tx_id': null,
+            'reversal_reason': null,
+            'created_at': createdAt.toIso8601String(),
+            'updated_at': updatedAt.toIso8601String(),
+          });
+
+          final product = (m['recognisedProduct'] as String?)?.trim() ?? '';
+          if (txType == 'expense' && product.isNotEmpty) {
+            await txn.insert('purchase_items', {
+              'id': _uuid.v4(),
+              'transaction_id': txId,
+              'product_id': null,
+              'name': product,
+              'quantity_scaled': ScaledDecimal.fromInt(1).toStorageString(),
+              'unit': 'unit',
+              'unit_price_minor': amount.minorUnits.toString(),
+              'total_minor': amount.minorUnits.toString(),
+            });
+          }
+          counts['transactions'] = counts['transactions']! + 1;
+        }
+
+        // 6. Loans (preserving exact currency, principal, paid totals & metadata)
+        for (final item in loansRaw) {
+          final m = asMap(item);
+          final loanCur = CountryCatalog.resolveCurrencyCode(
+            m['currency'] as String?,
+            fallback: currencyCode,
+          );
+          final lSpec = CurrencyCatalog.lookup(loanCur);
+          await txn.insert('currencies', {
+            'code': lSpec.code,
+            'name': lSpec.name,
+            'symbol': lSpec.symbol,
+            'precision': lSpec.precision,
+            'is_common': lSpec.isCommon ? 1 : 0,
+          }, conflictAlgorithm: ConflictAlgorithm.ignore);
+
+          final principal = LegacyBackupCodec.parseMoney(m['amount'], loanCur);
+          if (principal.minorUnits <= BigInt.zero) continue;
+
+          final bank = (m['bank'] as String?)?.trim() ?? '';
+          final cat = (m['category'] as String?)?.trim() ?? 'Loan';
+          final loanTypeEnum = LegacyBackupCodec.mapLoanType(
+            cat,
+            m['loanType'] as String?,
+          );
+          final method = LegacyBackupCodec.mapInterestMethod(
+            m['loanType'] as String?,
+          );
+          final freq = LegacyBackupCodec.mapPaymentFrequency(
+            m['paymentFrequency'] as String?,
+          );
+          final rateNum = (m['interestRate'] as num?)?.toDouble() ?? 0.0;
+          final rateBps = (rateNum * 100).round();
+          final termMonths = ((m['durationMonths'] as num?)?.toInt() ?? 12)
+              .clamp(1, 600);
+          final startDate = LegacyBackupCodec.parseEpochMs(m['fromDate']);
+          final endDate = m['toDate'] != null
+              ? LegacyBackupCodec.parseEpochMs(m['toDate'])
+              : null;
+          final nextDueDate = m['nextDueDate'] != null
+              ? LegacyBackupCodec.parseEpochMs(m['nextDueDate'])
+              : null;
+          final isClosed =
+              m['isClosed'] == true ||
+              ((m['settlementStatus'] as String?)?.toLowerCase() == 'closed');
+          final isDaily =
+              m['isDailyInterest'] == true ||
+              ((m['interestSchedule'] as String?)?.toLowerCase() == 'daily');
+
+          final emiMoney = FinancialEngine.calculateLoanEmi(
+            principal: principal,
+            annualRateBps: rateBps,
+            termMonths: termMonths,
+            method: method,
+            frequency: freq,
+          );
+
+          final noteParts = <String>[];
+          void addNote(String label, Object? val) {
+            final s = val?.toString().trim() ?? '';
+            if (s.isNotEmpty && s != '0' && s != '0.0') {
+              noteParts.add('$label: $s');
+            }
+          }
+
+          addNote('Category', cat);
+          addNote('Account #', m['accountNumber']);
+          addNote('Country', m['country']);
+          addNote('Gold (g)', m['goldGrams']);
+          addNote('Gold Items', m['goldItems']);
+          addNote('Lender', m['lenderName']);
+          addNote('Collateral', m['collateral']);
+          addNote('Property', m['propertyAddress']);
+          addNote('Vehicle', m['vehicleModel']);
+          addNote('Institution', m['institutionName']);
+          addNote('Course', m['courseName']);
+          addNote('Business', m['businessName']);
+          addNote('Purpose', m['loanPurpose']);
+
+          final personName = (m['person'] as String?)?.trim() ?? '';
+          final houseName = (m['house'] as String?)?.trim() ?? '';
+          final loanId = _uuid.v4();
+          await txn.insert('loans', {
+            'id': loanId,
+            'name': bank.isNotEmpty ? '$cat — $bank' : cat,
+            'loan_type': loanTypeEnum.dbValue,
+            'institution': bank.isNotEmpty ? bank : null,
+            'account_id': null,
+            'person_id': personIdByName[personName.toLowerCase()],
+            'household_id': houseIdByName[houseName.toLowerCase()],
+            'currency_code': loanCur,
+            'principal_minor': principal.minorUnits.toString(),
+            'annual_rate_bps': rateBps,
+            'method': method.dbValue,
+            'accrual_frequency': isDaily ? 'daily' : 'monthly',
+            'payment_frequency': freq.dbValue,
+            'term_months': termMonths,
+            'emi_minor': emiMoney.minorUnits.toString(),
+            'start_date': startDate.toIso8601String(),
+            'end_date': endDate?.toIso8601String(),
+            'next_due_date': nextDueDate?.toIso8601String(),
+            'status': isClosed
+                ? LoanStatus.closed.dbValue
+                : LoanStatus.active.dbValue,
+            'notes': noteParts.isNotEmpty ? noteParts.join(' • ') : null,
+            'created_at': LegacyBackupCodec.parseEpochMs(
+              m['createdDate'],
+              fallback: startDate,
+            ).toIso8601String(),
+            'updated_at': LegacyBackupCodec.parseEpochMs(
+              m['updatedDate'],
+              fallback: startDate,
+            ).toIso8601String(),
+          });
+
+          // Preserve cumulative paid principal/interest/penalty/fees from backup
+          // without double-counting against bank transactions.
+          final prinPaid = LegacyBackupCodec.parseMoney(
+            m['totalPrincipalPaid'],
+            loanCur,
+          );
+          final intPaid = LegacyBackupCodec.parseMoney(
+            m['totalInterestPaid'],
+            loanCur,
+          );
+          final penPaid = LegacyBackupCodec.parseMoney(
+            m['totalPenaltyPaid'],
+            loanCur,
+          );
+          final feePaid = LegacyBackupCodec.parseMoney(
+            m['totalExtraChargesPaid'],
+            loanCur,
+          );
+          final totalPaidMinor =
+              prinPaid.minorUnits +
+              intPaid.minorUnits +
+              penPaid.minorUnits +
+              feePaid.minorUnits;
+          if (totalPaidMinor > BigInt.zero) {
+            final paidAt = m['lastPaidDate'] != null
+                ? LegacyBackupCodec.parseEpochMs(m['lastPaidDate'])
+                : startDate;
+            await txn.insert('loan_repayments', {
+              'id': _uuid.v4(),
+              'loan_id': loanId,
+              'payment_account_id': null,
+              'linked_transaction_id': null,
+              'paid_at': paidAt.toIso8601String(),
+              'total_minor': totalPaidMinor.toString(),
+              'principal_minor': prinPaid.minorUnits.toString(),
+              'interest_minor': intPaid.minorUnits.toString(),
+              'penalty_minor': penPaid.minorUnits.toString(),
+              'fee_minor': feePaid.minorUnits.toString(),
+              'notes': 'Imported cumulative paid total from backup.',
+              'status': 'active',
+            });
+          }
+          counts['loans'] = counts['loans']! + 1;
+        }
+
+        // 7. Investments (if present in future backups)
+        for (final item in invRaw) {
+          final m = asMap(item);
+          final name = (m['name'] as String?)?.trim() ?? '';
+          if (name.isEmpty) continue;
+          final invCur = CountryCatalog.resolveCurrencyCode(
+            m['currencyCode'] as String?,
+            fallback: currencyCode,
+          );
+          final invested = LegacyBackupCodec.parseMoney(
+            m['investedAmount'],
+            invCur,
+          );
+          final invId = _uuid.v4();
+          await txn.insert('investments', {
+            'id': invId,
+            'name': name,
+            'group_type':
+                (m['groupType'] as String?) ??
+                InvestmentGroup.profitableVenture.dbValue,
+            'account_id': null,
+            'person_id':
+                personIdByName[((m['person'] as String?) ?? '').toLowerCase()],
+            'household_id':
+                houseIdByName[((m['house'] as String?) ?? '').toLowerCase()],
+            'currency_code': invCur,
+            'invested_minor': invested.minorUnits.toString(),
+            'notes': m['notes'] as String?,
+            'status': (m['status'] as String?) ?? 'active',
+            'created_at': nowIso,
+            'updated_at': nowIso,
+          });
+          if (m['currentValue'] != null) {
+            final val = LegacyBackupCodec.parseMoney(m['currentValue'], invCur);
+            await txn.insert('investment_valuations', {
+              'id': _uuid.v4(),
+              'investment_id': invId,
+              'value_minor': val.minorUnits.toString(),
+              'valued_at': nowIso,
+              'source': ValuationSource.imported.dbValue,
+              'notes': 'Imported from backup.',
+              'created_at': nowIso,
+            });
+          }
+          counts['investments'] = counts['investments']! + 1;
+        }
+
+        // 8. Preferences (settings + profile + residence currency history)
+        final history = [
+          CountryCurrencyPeriod(
+            country: residenceCountry,
+            currencyCode: currencyCode,
+            effectiveDate: earliestDate ?? DateTime.now().toUtc(),
+          ),
+        ];
+        final prefsToSet = <String, String>{
+          'theme_family': themeFamilyId,
+          'theme_mode': isDark ? 'dark' : 'light',
+          'reporting_currency': currencyCode,
+          'profile_name': profileName,
+          'profile_email': profileEmail,
+          'profile_phone': profilePhone,
+          'profile_origin_country': originCountry,
+          'profile_residence_country': residenceCountry,
+          'profile_avatar_path': profileAvatar,
+          'profile_onboarded': 'true',
+          'country_currency_history': UserProfile.encodeCurrencyHistory(
+            history,
+          ),
+        };
+        for (final entry in prefsToSet.entries) {
+          await txn.insert('app_preferences', {
+            'key': entry.key,
+            'value': entry.value,
+            'updated_at': nowIso,
+          }, conflictAlgorithm: ConflictAlgorithm.replace);
+        }
+
+        await _logChange(
+          txn,
+          'backup',
+          'legacy_import',
+          'import',
+          'Imported Smart Money JSON backup (${counts['transactions']} tx, ${counts['loans']} loans)',
+        );
+      });
+      return Success(counts);
+    } catch (e) {
+      logger.error('backup', 'Legacy backup import rolled back', cause: e);
+      return FailureResult(
+        DatabaseFailure(
+          'Import failed; existing data was kept intact.',
           cause: e,
         ),
       );

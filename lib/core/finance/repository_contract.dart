@@ -288,6 +288,9 @@ abstract class SmartMoneyRepository {
   });
   Future<Result<Map<String, dynamic>>> exportRawDatabaseJson();
   Future<Result<void>> restoreFromRawDatabaseJson(Map<String, dynamic> payload);
+  Future<Result<Map<String, int>>> importLegacyBackupJson(
+    Map<String, dynamic> payload,
+  );
   Future<Result<void>> recordBackupEvent(BackupRecordEntity record);
   Future<Result<List<BackupRecordEntity>>> getBackupHistory({int limit = 30});
   Future<Result<void>> eraseAllUserData();
