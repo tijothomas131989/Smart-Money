@@ -11,6 +11,10 @@ import '../../../core/finance/domain_models.dart';
 import '../../../core/finance/financial_engine.dart';
 import '../../../core/finance/money.dart';
 
+enum _PeriodMode { month, year, custom, all }
+
+enum _SortMode { newest, oldest, highest, lowest }
+
 class TransactionsPage extends ConsumerStatefulWidget {
   const TransactionsPage({super.key});
 
@@ -25,8 +29,9 @@ class _TransactionsPageState extends ConsumerState<TransactionsPage> {
   String? _accountFilter;
   String? _categoryFilter;
   bool _includeReversed = false;
-  bool _newestFirst = true;
-  bool _allMonths = false;
+  _PeriodMode _periodMode = _PeriodMode.month;
+  _SortMode _sortMode = _SortMode.newest;
+  late int _selectedYear;
   late DateTime _selectedMonth;
   DateTimeRange? _dateRange;
 
@@ -34,6 +39,7 @@ class _TransactionsPageState extends ConsumerState<TransactionsPage> {
   void initState() {
     super.initState();
     final now = DateTime.now();
+    _selectedYear = now.year;
     _selectedMonth = DateTime(now.year, now.month, 1);
   }
 
@@ -43,15 +49,19 @@ class _TransactionsPageState extends ConsumerState<TransactionsPage> {
     super.dispose();
   }
 
-  void _shiftMonth(int delta) {
+  void _shiftPeriod(int delta) {
     setState(() {
-      _allMonths = false;
-      _dateRange = null;
-      _selectedMonth = DateTime(
-        _selectedMonth.year,
-        _selectedMonth.month + delta,
-        1,
-      );
+      if (_periodMode == _PeriodMode.year) {
+        _selectedYear += delta;
+      } else {
+        _periodMode = _PeriodMode.month;
+        _selectedMonth = DateTime(
+          _selectedMonth.year,
+          _selectedMonth.month + delta,
+          1,
+        );
+        _selectedYear = _selectedMonth.year;
+      }
     });
   }
 
@@ -115,28 +125,38 @@ class _TransactionsPageState extends ConsumerState<TransactionsPage> {
                 return false;
               }
               final localDt = t.occurredAt.toLocal();
-              if (_dateRange != null) {
-                final start = DateTime(
-                  _dateRange!.start.year,
-                  _dateRange!.start.month,
-                  _dateRange!.start.day,
-                );
-                final end = DateTime(
-                  _dateRange!.end.year,
-                  _dateRange!.end.month,
-                  _dateRange!.end.day,
-                  23,
-                  59,
-                  59,
-                );
-                if (localDt.isBefore(start) || localDt.isAfter(end)) {
-                  return false;
-                }
-              } else if (!_allMonths) {
-                if (localDt.year != _selectedMonth.year ||
-                    localDt.month != _selectedMonth.month) {
-                  return false;
-                }
+              switch (_periodMode) {
+                case _PeriodMode.month:
+                  if (localDt.year != _selectedMonth.year ||
+                      localDt.month != _selectedMonth.month) {
+                    return false;
+                  }
+                  break;
+                case _PeriodMode.year:
+                  if (localDt.year != _selectedYear) return false;
+                  break;
+                case _PeriodMode.custom:
+                  if (_dateRange != null) {
+                    final start = DateTime(
+                      _dateRange!.start.year,
+                      _dateRange!.start.month,
+                      _dateRange!.start.day,
+                    );
+                    final end = DateTime(
+                      _dateRange!.end.year,
+                      _dateRange!.end.month,
+                      _dateRange!.end.day,
+                      23,
+                      59,
+                      59,
+                    );
+                    if (localDt.isBefore(start) || localDt.isAfter(end)) {
+                      return false;
+                    }
+                  }
+                  break;
+                case _PeriodMode.all:
+                  break;
               }
               if (_search.isNotEmpty) {
                 final q = _search.toLowerCase();
@@ -150,29 +170,40 @@ class _TransactionsPageState extends ConsumerState<TransactionsPage> {
                 if (!inDesc && !inCat && !inItems) return false;
               }
               return true;
-            }).toList()..sort(
-              (a, b) => _newestFirst
-                  ? b.occurredAt.compareTo(a.occurredAt)
-                  : a.occurredAt.compareTo(b.occurredAt),
-            );
+            }).toList()..sort((a, b) {
+              return switch (_sortMode) {
+                _SortMode.newest => b.occurredAt.compareTo(a.occurredAt),
+                _SortMode.oldest => a.occurredAt.compareTo(b.occurredAt),
+                _SortMode.highest => b.amount.minorUnits.compareTo(
+                  a.amount.minorUnits,
+                ),
+                _SortMode.lowest => a.amount.minorUnits.compareTo(
+                  b.amount.minorUnits,
+                ),
+              };
+            });
 
         final periodCashFlow = FinancialEngine.calculateCashFlow(
           currencyCode: reporting,
           transactions: filtered,
         );
 
-        final monthLabel = _dateRange != null
-            ? '${DateFormat('dd MMM').format(_dateRange!.start)} – ${DateFormat('dd MMM yy').format(_dateRange!.end)}'
-            : (_allMonths
-                  ? 'All Months'
-                  : DateFormat('MMMM yyyy').format(_selectedMonth));
+        final periodLabel = switch (_periodMode) {
+          _PeriodMode.month => DateFormat('MMMM yyyy').format(_selectedMonth),
+          _PeriodMode.year => 'Year $_selectedYear',
+          _PeriodMode.custom =>
+            _dateRange != null
+                ? '${DateFormat('dd MMM yy').format(_dateRange!.start)} – ${DateFormat('dd MMM yy').format(_dateRange!.end)}'
+                : 'Custom Range',
+          _PeriodMode.all => 'All Months',
+        };
 
         return RefreshIndicator(
           onRefresh: () =>
               ref.read(financialSnapshotProvider.notifier).refresh(),
           child: Column(
             children: [
-              // Smoothly expandable Search bar triggered from universal app bar
+              // Smoothly expandable Search bar
               AnimatedSize(
                 duration: const Duration(milliseconds: 220),
                 curve: Curves.easeOutCubic,
@@ -181,7 +212,6 @@ class _TransactionsPageState extends ConsumerState<TransactionsPage> {
                         padding: const EdgeInsets.fromLTRB(10, 8, 10, 2),
                         child: TextField(
                           controller: _searchCtrl,
-                          autofocus: false,
                           decoration: InputDecoration(
                             hintText: 'Search description, category, item...',
                             prefixIcon: const Icon(Icons.search, size: 18),
@@ -201,7 +231,7 @@ class _TransactionsPageState extends ConsumerState<TransactionsPage> {
                     : const SizedBox.shrink(),
               ),
 
-              // Smoothly expandable Filter drawer triggered from universal app bar
+              // Smoothly expandable Filter drawer (Year / Month / Custom / All + Sort)
               AnimatedSize(
                 duration: const Duration(milliseconds: 220),
                 curve: Curves.easeOutCubic,
@@ -213,6 +243,80 @@ class _TransactionsPageState extends ConsumerState<TransactionsPage> {
                           child: Column(
                             crossAxisAlignment: CrossAxisAlignment.stretch,
                             children: [
+                              const Text(
+                                'Period',
+                                style: TextStyle(
+                                  fontSize: 11,
+                                  fontWeight: FontWeight.w700,
+                                ),
+                              ),
+                              const SizedBox(height: 5),
+                              Wrap(
+                                spacing: 5,
+                                runSpacing: 5,
+                                children: [
+                                  ChoiceChip(
+                                    label: const Text(
+                                      'Month',
+                                      style: TextStyle(fontSize: 11),
+                                    ),
+                                    selected: _periodMode == _PeriodMode.month,
+                                    onSelected: (_) => setState(
+                                      () => _periodMode = _PeriodMode.month,
+                                    ),
+                                  ),
+                                  ChoiceChip(
+                                    label: const Text(
+                                      'Year',
+                                      style: TextStyle(fontSize: 11),
+                                    ),
+                                    selected: _periodMode == _PeriodMode.year,
+                                    onSelected: (_) => setState(
+                                      () => _periodMode = _PeriodMode.year,
+                                    ),
+                                  ),
+                                  ChoiceChip(
+                                    label: const Text(
+                                      'Custom',
+                                      style: TextStyle(fontSize: 11),
+                                    ),
+                                    selected: _periodMode == _PeriodMode.custom,
+                                    onSelected: (_) async {
+                                      final picked = await showDateRangePicker(
+                                        context: context,
+                                        firstDate: DateTime(2015),
+                                        lastDate: DateTime(2035),
+                                        initialDateRange: _dateRange,
+                                      );
+                                      if (picked != null && mounted) {
+                                        setState(() {
+                                          _dateRange = picked;
+                                          _periodMode = _PeriodMode.custom;
+                                        });
+                                      }
+                                    },
+                                  ),
+                                  ChoiceChip(
+                                    label: const Text(
+                                      'All Time',
+                                      style: TextStyle(fontSize: 11),
+                                    ),
+                                    selected: _periodMode == _PeriodMode.all,
+                                    onSelected: (_) => setState(
+                                      () => _periodMode = _PeriodMode.all,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                              const SizedBox(height: 7),
+                              const Text(
+                                'Type & Sort',
+                                style: TextStyle(
+                                  fontSize: 11,
+                                  fontWeight: FontWeight.w700,
+                                ),
+                              ),
+                              const SizedBox(height: 5),
                               SingleChildScrollView(
                                 scrollDirection: Axis.horizontal,
                                 child: Row(
@@ -242,23 +346,34 @@ class _TransactionsPageState extends ConsumerState<TransactionsPage> {
                               ),
                               const SizedBox(height: 6),
                               Wrap(
+                                spacing: 5,
+                                runSpacing: 5,
+                                children: [
+                                  for (final sm in const [
+                                    (_SortMode.newest, 'Newest'),
+                                    (_SortMode.oldest, 'Oldest'),
+                                    (_SortMode.highest, 'Highest'),
+                                    (_SortMode.lowest, 'Lowest'),
+                                  ])
+                                    ChoiceChip(
+                                      label: Text(
+                                        sm.$2,
+                                        style: const TextStyle(fontSize: 10.5),
+                                      ),
+                                      selected: _sortMode == sm.$1,
+                                      onSelected: (_) =>
+                                          setState(() => _sortMode = sm.$1),
+                                    ),
+                                ],
+                              ),
+                              const SizedBox(height: 6),
+                              Wrap(
                                 spacing: 6,
                                 runSpacing: 6,
                                 children: [
-                                  FilterChip(
-                                    label: const Text(
-                                      'All months',
-                                      style: TextStyle(fontSize: 11),
-                                    ),
-                                    selected: _allMonths,
-                                    onSelected: (v) => setState(() {
-                                      _allMonths = v;
-                                      if (v) _dateRange = null;
-                                    }),
-                                  ),
                                   ActionChip(
                                     avatar: const Icon(
-                                      Icons.tune_rounded,
+                                      Icons.person_outline,
                                       size: 14,
                                     ),
                                     label: Text(
@@ -306,7 +421,7 @@ class _TransactionsPageState extends ConsumerState<TransactionsPage> {
                     : const SizedBox.shrink(),
               ),
 
-              // Month switcher + Monthly Income / Expense / Live Current Balance
+              // Period switcher + 3 EQUAL height/width KPI cards (NO "Live now" text!)
               Padding(
                 padding: const EdgeInsets.fromLTRB(10, 8, 10, 6),
                 child: Column(
@@ -319,9 +434,13 @@ class _TransactionsPageState extends ConsumerState<TransactionsPage> {
                       child: Row(
                         children: [
                           IconButton(
-                            tooltip: 'Previous month',
+                            tooltip: 'Previous period',
                             visualDensity: VisualDensity.compact,
-                            onPressed: () => _shiftMonth(-1),
+                            onPressed:
+                                _periodMode == _PeriodMode.all ||
+                                    _periodMode == _PeriodMode.custom
+                                ? null
+                                : () => _shiftPeriod(-1),
                             icon: const Icon(
                               Icons.chevron_left_rounded,
                               size: 20,
@@ -330,14 +449,19 @@ class _TransactionsPageState extends ConsumerState<TransactionsPage> {
                           Expanded(
                             child: InkWell(
                               borderRadius: BorderRadius.circular(8),
-                              onTap: () =>
-                                  setState(() => _allMonths = !_allMonths),
+                              onTap: () => setState(() {
+                                _periodMode = _periodMode == _PeriodMode.month
+                                    ? _PeriodMode.year
+                                    : (_periodMode == _PeriodMode.year
+                                          ? _PeriodMode.all
+                                          : _PeriodMode.month);
+                              }),
                               child: Padding(
                                 padding: const EdgeInsets.symmetric(
                                   vertical: 4,
                                 ),
                                 child: Text(
-                                  monthLabel,
+                                  periodLabel,
                                   textAlign: TextAlign.center,
                                   style: TextStyle(
                                     fontSize: 13,
@@ -349,9 +473,13 @@ class _TransactionsPageState extends ConsumerState<TransactionsPage> {
                             ),
                           ),
                           IconButton(
-                            tooltip: 'Next month',
+                            tooltip: 'Next period',
                             visualDensity: VisualDensity.compact,
-                            onPressed: () => _shiftMonth(1),
+                            onPressed:
+                                _periodMode == _PeriodMode.all ||
+                                    _periodMode == _PeriodMode.custom
+                                ? null
+                                : () => _shiftPeriod(1),
                             icon: const Icon(
                               Icons.chevron_right_rounded,
                               size: 20,
@@ -361,39 +489,37 @@ class _TransactionsPageState extends ConsumerState<TransactionsPage> {
                       ),
                     ),
                     const SizedBox(height: 6),
-                    Row(
-                      children: [
-                        Expanded(
-                          child: SummaryMetricTile(
-                            label: _allMonths
-                                ? 'Income ($reporting)'
-                                : 'Month Income',
-                            value: periodCashFlow.income.format(),
-                            valueColor: tokens.income,
+                    IntrinsicHeight(
+                      child: Row(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          Expanded(
+                            child: _EqualKpiTile(
+                              label: 'Income ($reporting)',
+                              value: periodCashFlow.income.format(),
+                              valueColor: tokens.income,
+                            ),
                           ),
-                        ),
-                        const SizedBox(width: 5),
-                        Expanded(
-                          child: SummaryMetricTile(
-                            label: _allMonths
-                                ? 'Expense ($reporting)'
-                                : 'Month Expense',
-                            value: periodCashFlow.expense.format(),
-                            valueColor: tokens.expense,
+                          const SizedBox(width: 5),
+                          Expanded(
+                            child: _EqualKpiTile(
+                              label: 'Expense ($reporting)',
+                              value: periodCashFlow.expense.format(),
+                              valueColor: tokens.expense,
+                            ),
                           ),
-                        ),
-                        const SizedBox(width: 5),
-                        Expanded(
-                          child: SummaryMetricTile(
-                            label: 'Current Balance',
-                            value: currentBalance.format(),
-                            valueColor: currentBalance.isNegative
-                                ? tokens.expense
-                                : tokens.primary,
-                            subValue: 'Live now',
+                          const SizedBox(width: 5),
+                          Expanded(
+                            child: _EqualKpiTile(
+                              label: 'Current Balance',
+                              value: currentBalance.format(),
+                              valueColor: currentBalance.isNegative
+                                  ? tokens.expense
+                                  : tokens.primary,
+                            ),
                           ),
-                        ),
-                      ],
+                        ],
+                      ),
                     ),
                   ],
                 ),
@@ -406,21 +532,19 @@ class _TransactionsPageState extends ConsumerState<TransactionsPage> {
                         children: [
                           CompactEmptyState(
                             icon: Icons.receipt_long_outlined,
-                            title: _allMonths
-                                ? 'No transactions match'
-                                : 'No records in $monthLabel',
+                            title: 'No records in $periodLabel',
                             message: scopedTx.isEmpty
                                 ? 'Tap the central + button to record your first income, expense or transfer.'
-                                : 'Switch months above, tap "All months" in Filter, or clear filters.',
+                                : 'Switch months/years above, tap "All Time" in Filter, or clear filters.',
                             actionLabel: scopedTx.isEmpty
                                 ? 'Add Expense'
-                                : 'Show All Months',
+                                : 'Show All Time',
                             onAction: scopedTx.isEmpty
                                 ? () => context.push(
                                     '/forms/transaction?type=expense',
                                   )
                                 : () => setState(() {
-                                    _allMonths = true;
+                                    _periodMode = _PeriodMode.all;
                                     _search = '';
                                     _searchCtrl.clear();
                                     _typeFilter = null;
@@ -560,7 +684,7 @@ class _TransactionsPageState extends ConsumerState<TransactionsPage> {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   const Text(
-                    'Filter Transactions',
+                    'More Filters',
                     style: TextStyle(fontSize: 15, fontWeight: FontWeight.w700),
                   ),
                   const SizedBox(height: 10),
@@ -605,43 +729,6 @@ class _TransactionsPageState extends ConsumerState<TransactionsPage> {
                       setModalState(() {});
                     },
                   ),
-                  const SizedBox(height: 8),
-                  Row(
-                    children: [
-                      Expanded(
-                        child: OutlinedButton.icon(
-                          onPressed: () async {
-                            final picked = await showDateRangePicker(
-                              context: ctx,
-                              firstDate: DateTime(2015),
-                              lastDate: DateTime(2035),
-                              initialDateRange: _dateRange,
-                            );
-                            if (picked != null) {
-                              setState(() {
-                                _dateRange = picked;
-                                _allMonths = false;
-                              });
-                              setModalState(() {});
-                            }
-                          },
-                          icon: const Icon(Icons.date_range, size: 16),
-                          label: Text(
-                            _dateRange == null ? 'Date range' : 'Change dates',
-                          ),
-                        ),
-                      ),
-                      const SizedBox(width: 8),
-                      OutlinedButton.icon(
-                        onPressed: () {
-                          setState(() => _newestFirst = !_newestFirst);
-                          setModalState(() {});
-                        },
-                        icon: const Icon(Icons.sort, size: 16),
-                        label: Text(_newestFirst ? 'Newest' : 'Oldest'),
-                      ),
-                    ],
-                  ),
                   SwitchListTile(
                     dense: true,
                     contentPadding: EdgeInsets.zero,
@@ -665,9 +752,9 @@ class _TransactionsPageState extends ConsumerState<TransactionsPage> {
                             _accountFilter = null;
                             _categoryFilter = null;
                             _dateRange = null;
-                            _allMonths = false;
+                            _periodMode = _PeriodMode.month;
+                            _sortMode = _SortMode.newest;
                             _includeReversed = false;
-                            _newestFirst = true;
                           });
                           Navigator.pop(ctx);
                         },
@@ -718,6 +805,55 @@ class _TransactionsPageState extends ConsumerState<TransactionsPage> {
       ShareParams(
         text: buf.toString(),
         subject: 'Smart Money Transactions Export (${rows.length} records)',
+      ),
+    );
+  }
+}
+
+class _EqualKpiTile extends StatelessWidget {
+  const _EqualKpiTile({
+    required this.label,
+    required this.value,
+    required this.valueColor,
+  });
+
+  final String label;
+  final String value;
+  final Color valueColor;
+
+  @override
+  Widget build(BuildContext context) {
+    final tokens = SmartMoneyTokens.of(context);
+    return CompactPanel(
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 10),
+      child: Column(
+        mainAxisAlignment: MainAxisAlignment.center,
+        children: [
+          Text(
+            label,
+            textAlign: TextAlign.center,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(
+              fontSize: 10,
+              fontWeight: FontWeight.w600,
+              color: tokens.textSecondary,
+            ),
+          ),
+          const SizedBox(height: 4),
+          FittedBox(
+            fit: BoxFit.scaleDown,
+            child: Text(
+              value,
+              style: TextStyle(
+                fontSize: 13.5,
+                fontWeight: FontWeight.w800,
+                color: valueColor,
+                fontFeatures: const [FontFeature.tabularFigures()],
+              ),
+            ),
+          ),
+        ],
       ),
     );
   }

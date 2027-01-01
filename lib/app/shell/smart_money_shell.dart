@@ -120,25 +120,29 @@ class SmartMoneyShell extends ConsumerWidget {
         ),
       IconButton(
         tooltip: 'Notifications',
-        padding: EdgeInsets.zero,
-        constraints: const BoxConstraints(minWidth: 34, minHeight: 34),
+        style: IconButton.styleFrom(
+          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+          padding: EdgeInsets.zero,
+          minimumSize: const Size(30, 34),
+          maximumSize: const Size(32, 34),
+        ),
         onPressed: () => context.push('/notifications'),
         icon: Badge(
           isLabelVisible: notifications.isNotEmpty,
           label: Text(
             '${notifications.length}',
-            style: const TextStyle(fontSize: 9),
+            style: const TextStyle(fontSize: 8.5),
           ),
           backgroundColor: tokens.warning,
           textColor: Colors.black,
           child: const Icon(
             Icons.notifications_none_rounded,
-            size: 20,
+            size: 19.5,
             color: Colors.white,
           ),
         ),
       ),
-      const SizedBox(width: 4),
+      const SizedBox(width: 6),
     ];
 
     return GradientScaffoldBody(
@@ -178,20 +182,23 @@ class _AppBarIconButton extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return IconButton(
-      tooltip: tooltip,
-      padding: EdgeInsets.zero,
-      constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
-      onPressed: onPressed,
-      icon: Container(
-        padding: const EdgeInsets.all(5),
-        decoration: active
-            ? BoxDecoration(
-                color: Colors.white.withValues(alpha: 0.22),
-                borderRadius: BorderRadius.circular(10),
-              )
-            : null,
-        child: Icon(icon, size: 19, color: Colors.white),
+    return Tooltip(
+      message: tooltip,
+      child: InkWell(
+        borderRadius: BorderRadius.circular(8),
+        onTap: onPressed,
+        child: Container(
+          width: 30,
+          height: 32,
+          alignment: Alignment.center,
+          decoration: active
+              ? BoxDecoration(
+                  color: Colors.white.withValues(alpha: 0.22),
+                  borderRadius: BorderRadius.circular(8),
+                )
+              : null,
+          child: Icon(icon, size: 19, color: Colors.white),
+        ),
       ),
     );
   }
@@ -285,9 +292,9 @@ class _UniversalGradientAppBar extends StatelessWidget
           height: 58,
           child: LayoutBuilder(
             builder: (context, constraints) {
-              final rightWidth = (actionCount * 34.0) + 6.0;
+              final rightWidth = (actionCount * 31.0) + 8.0;
               final canTrueCenter =
-                  constraints.maxWidth >= (rightWidth * 2) + 148;
+                  constraints.maxWidth >= (rightWidth * 2) + 152;
               if (canTrueCenter) {
                 return Stack(
                   alignment: Alignment.center,

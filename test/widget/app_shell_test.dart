@@ -91,7 +91,7 @@ void main() {
 
       await tester.tap(find.text('Analysis').last);
       await tester.pumpAndSettle();
-      expect(find.text('Cash Flow'), findsOneWidget);
+      expect(find.text('Cash Flow & KPI Snapshot'), findsOneWidget);
 
       await tester.tap(find.text('Settings').last);
       await tester.pumpAndSettle();
