@@ -147,6 +147,40 @@ final homeWelcomeIndexProvider =
 final onboardingPromptEnabledProvider = Provider<bool>((ref) => true);
 
 // ---------------------------------------------------------------------------
+// Universal App Bar action state (Search / Filter / Add Account triggers)
+// ---------------------------------------------------------------------------
+
+class _BoolToggleNotifier extends Notifier<bool> {
+  @override
+  bool build() => false;
+
+  void toggle() => state = !state;
+  void set(bool value) => state = value;
+}
+
+class _ActionTriggerNotifier extends Notifier<int> {
+  @override
+  int build() => 0;
+
+  void fire() => state = state + 1;
+}
+
+final txSearchOpenProvider = NotifierProvider<_BoolToggleNotifier, bool>(
+  _BoolToggleNotifier.new,
+);
+final txFilterOpenProvider = NotifierProvider<_BoolToggleNotifier, bool>(
+  _BoolToggleNotifier.new,
+);
+final accountsSearchOpenProvider = NotifierProvider<_BoolToggleNotifier, bool>(
+  _BoolToggleNotifier.new,
+);
+final accountsAddTriggerProvider =
+    NotifierProvider<_ActionTriggerNotifier, int>(_ActionTriggerNotifier.new);
+final analysisFilterOpenProvider = NotifierProvider<_BoolToggleNotifier, bool>(
+  _BoolToggleNotifier.new,
+);
+
+// ---------------------------------------------------------------------------
 // Persistent Theme & App Scope state (one source of truth)
 // ---------------------------------------------------------------------------
 

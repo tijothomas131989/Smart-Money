@@ -17,14 +17,29 @@ class AccountsPage extends ConsumerStatefulWidget {
 }
 
 class _AccountsPageState extends ConsumerState<AccountsPage> {
+  final _searchCtrl = TextEditingController();
   String _search = '';
   bool _showArchived = false;
   AccountType? _typeFilter;
 
   @override
+  void dispose() {
+    _searchCtrl.dispose();
+    super.dispose();
+  }
+
+  @override
   Widget build(BuildContext context) {
     final snapAsync = ref.watch(financialSnapshotProvider);
     final tokens = SmartMoneyTokens.of(context);
+    final searchOpen = ref.watch(accountsSearchOpenProvider);
+
+    ref.listen<int>(accountsAddTriggerProvider, (prev, next) {
+      final snap = ref.read(financialSnapshotProvider).value;
+      if (snap != null && mounted) {
+        _openAccountForm(context, snap);
+      }
+    });
 
     return snapAsync.when(
       loading: () => const Center(child: CircularProgressIndicator()),
@@ -100,44 +115,46 @@ class _AccountsPageState extends ConsumerState<AccountsPage> {
           child: ListView(
             padding: const EdgeInsets.fromLTRB(10, 8, 10, 20),
             children: [
-              // Quick toolbar: Search + Add Account + Archived toggle
-              Row(
-                children: [
-                  Expanded(
-                    child: TextField(
-                      decoration: const InputDecoration(
-                        hintText: 'Search accounts...',
-                        prefixIcon: Icon(Icons.search, size: 18),
-                      ),
-                      onChanged: (v) => setState(() => _search = v.trim()),
-                    ),
-                  ),
-                  const SizedBox(width: 6),
-                  IconButton.outlined(
-                    tooltip: _showArchived ? 'Hide archived' : 'Show archived',
-                    icon: Icon(
-                      _showArchived
-                          ? Icons.inventory_2
-                          : Icons.inventory_2_outlined,
-                      size: 18,
-                    ),
-                    onPressed: () =>
-                        setState(() => _showArchived = !_showArchived),
-                  ),
-                  const SizedBox(width: 4),
-                  FilledButton.icon(
-                    onPressed: () => _openAccountForm(context, snap),
-                    icon: const Icon(Icons.add, size: 16),
-                    label: const Text('New'),
-                  ),
-                ],
+              // Smoothly expandable Search panel controlled by universal app bar
+              AnimatedSize(
+                duration: const Duration(milliseconds: 220),
+                curve: Curves.easeOutCubic,
+                child: searchOpen
+                    ? Padding(
+                        padding: const EdgeInsets.only(bottom: 6),
+                        child: TextField(
+                          controller: _searchCtrl,
+                          decoration: InputDecoration(
+                            hintText: 'Search accounts or institution...',
+                            prefixIcon: const Icon(Icons.search, size: 18),
+                            suffixIcon: _search.isNotEmpty
+                                ? IconButton(
+                                    icon: const Icon(Icons.close, size: 16),
+                                    onPressed: () {
+                                      _searchCtrl.clear();
+                                      setState(() => _search = '');
+                                    },
+                                  )
+                                : null,
+                          ),
+                          onChanged: (v) => setState(() => _search = v.trim()),
+                        ),
+                      )
+                    : const SizedBox.shrink(),
               ),
-              const SizedBox(height: 6),
-              // Account type compact filter strip
+              // Account type compact filter strip + Archived toggle
               SingleChildScrollView(
                 scrollDirection: Axis.horizontal,
                 child: Row(
                   children: [
+                    Padding(
+                      padding: const EdgeInsets.only(right: 5),
+                      child: FilterChip(
+                        label: const Text('Archived'),
+                        selected: _showArchived,
+                        onSelected: (v) => setState(() => _showArchived = v),
+                      ),
+                    ),
                     Padding(
                       padding: const EdgeInsets.only(right: 5),
                       child: ChoiceChip(

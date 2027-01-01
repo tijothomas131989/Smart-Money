@@ -504,8 +504,28 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
                     ),
                   ),
                   subtitle: Text(
-                    '${DateTime.now().timeZoneName} (UTC${DateTime.now().timeZoneOffset.isNegative ? '' : '+'}${DateTime.now().timeZoneOffset.inHours}:${(DateTime.now().timeZoneOffset.inMinutes.abs() % 60).toString().padLeft(2, '0')})',
+                    () {
+                      final r = snap?.preferences['user_region'];
+                      final tz = snap?.preferences['user_timezone'];
+                      final fallbackTz =
+                          '${DateTime.now().timeZoneName} (UTC${DateTime.now().timeZoneOffset.isNegative ? '' : '+'}${DateTime.now().timeZoneOffset.inHours}:${(DateTime.now().timeZoneOffset.inMinutes.abs() % 60).toString().padLeft(2, '0')})';
+                      final regionLabel = (r != null && r.isNotEmpty)
+                          ? r
+                          : profile.residenceInfo.name;
+                      final tzLabel = (tz != null && tz.isNotEmpty)
+                          ? tz
+                          : fallbackTz;
+                      return '$regionLabel • $tzLabel';
+                    }(),
                     style: TextStyle(fontSize: 10, color: tokens.textSecondary),
+                  ),
+                  trailing: const Icon(Icons.chevron_right, size: 18),
+                  onTap: () => _openRegionTimezoneSheet(
+                    context,
+                    currentRegion:
+                        snap?.preferences['user_region'] ??
+                        profile.residenceInfo.name,
+                    currentTimezone: snap?.preferences['user_timezone'] ?? '',
                   ),
                 ),
                 const Divider(height: 1),
@@ -1117,6 +1137,114 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
     nameCtrl.dispose();
     phoneCtrl.dispose();
     emailCtrl.dispose();
+  }
+
+  Future<void> _openRegionTimezoneSheet(
+    BuildContext context, {
+    required String currentRegion,
+    required String currentTimezone,
+  }) async {
+    const timezones = <String>[
+      '', // Auto (Device)
+      'UTC',
+      'Asia/Kolkata (UTC+05:30)',
+      'Europe/Podgorica (UTC+01:00)',
+      'Europe/Berlin (UTC+01:00)',
+      'Europe/Paris (UTC+01:00)',
+      'Europe/London (UTC+00:00)',
+      'Asia/Dubai (UTC+04:00)',
+      'Asia/Riyadh (UTC+03:00)',
+      'Asia/Qatar (UTC+03:00)',
+      'Asia/Kuwait (UTC+03:00)',
+      'Asia/Singapore (UTC+08:00)',
+      'Asia/Kuala_Lumpur (UTC+08:00)',
+      'Asia/Tokyo (UTC+09:00)',
+      'Australia/Sydney (UTC+10:00)',
+      'America/New_York (UTC-05:00)',
+      'America/Chicago (UTC-06:00)',
+      'America/Los_Angeles (UTC-08:00)',
+    ];
+    String selectedRegion = currentRegion;
+    String selectedTz = timezones.contains(currentTimezone)
+        ? currentTimezone
+        : '';
+
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      useSafeArea: true,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setModalState) => Padding(
+          padding: const EdgeInsets.fromLTRB(14, 12, 14, 16),
+          child: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                const Text(
+                  'Region & Timezone',
+                  style: TextStyle(fontSize: 16, fontWeight: FontWeight.w800),
+                ),
+                const SizedBox(height: 10),
+                InkWell(
+                  onTap: () async {
+                    final picked = await showCountryCurrencyPicker(
+                      ctx,
+                      title: 'Select Region',
+                      selectedCountryName: selectedRegion,
+                    );
+                    if (picked != null) {
+                      setModalState(() => selectedRegion = picked.name);
+                    }
+                  },
+                  child: InputDecorator(
+                    decoration: const InputDecoration(
+                      labelText: 'Region',
+                      suffixIcon: Icon(Icons.keyboard_arrow_down_rounded),
+                    ),
+                    child: Text(
+                      '${CountryCatalog.byName(selectedRegion).flag}  $selectedRegion',
+                      style: const TextStyle(fontSize: 13),
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 10),
+                DropdownButtonFormField<String>(
+                  initialValue: selectedTz,
+                  isExpanded: true,
+                  decoration: const InputDecoration(labelText: 'Timezone'),
+                  items: [
+                    for (final tz in timezones)
+                      DropdownMenuItem(
+                        value: tz,
+                        child: Text(
+                          tz.isEmpty ? 'Auto (Device timezone)' : tz,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(fontSize: 12.5),
+                        ),
+                      ),
+                  ],
+                  onChanged: (v) => setModalState(() => selectedTz = v ?? ''),
+                ),
+                const SizedBox(height: 12),
+                FilledButton(
+                  onPressed: () async {
+                    final repo = ref.read(smartMoneyRepositoryProvider);
+                    await repo.setPreference('user_region', selectedRegion);
+                    await repo.setPreference('user_timezone', selectedTz);
+                    await ref
+                        .read(financialSnapshotProvider.notifier)
+                        .refresh();
+                    if (ctx.mounted) Navigator.pop(ctx);
+                  },
+                  child: const Text('Save Region & Timezone'),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
   }
 
   void _showAboutDialog(BuildContext context) {

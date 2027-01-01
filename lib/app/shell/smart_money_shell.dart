@@ -47,95 +47,110 @@ class SmartMoneyShell extends ConsumerWidget {
     final tokens = SmartMoneyTokens.of(context);
     final idx = navigationShell.currentIndex;
     final notifications = ref.watch(derivedNotificationsProvider);
-    final scope = ref.watch(appScopeProvider);
-    final snap = ref.watch(financialSnapshotProvider).value;
     final isHome = idx == 0;
+    final isTx = idx == 1;
+    final isAccounts = idx == 2;
+    final isAnalysis = idx == 4;
+
     final scrollProgress = isHome ? ref.watch(homeScrollProgressProvider) : 0.0;
     final welcomeIdx = ref.watch(homeWelcomeIndexProvider);
     final profile = ref.watch(userProfileProvider);
-    final welcomeText = isHome
-        ? _formatWelcome(welcomeIdx, profile.fullName)
-        : null;
+    final txSearchOpen = isTx && ref.watch(txSearchOpenProvider);
+    final txFilterOpen = isTx && ref.watch(txFilterOpenProvider);
+    final accountsSearchOpen =
+        isAccounts && ref.watch(accountsSearchOpenProvider);
+    final analysisFilterOpen =
+        isAnalysis && ref.watch(analysisFilterOpenProvider);
+
+    final pageSubtitle = isHome
+        ? (scrollProgress > 0.35
+              ? WelcomeMessages.formatAt(welcomeIdx, profile.fullName)
+              : 'Home')
+        : _titles[idx];
+
+    final actions = <Widget>[
+      if (isTx) ...[
+        _AppBarIconButton(
+          tooltip: 'Search transactions',
+          icon: txSearchOpen ? Icons.search_off_rounded : Icons.search_rounded,
+          active: txSearchOpen,
+          onPressed: () {
+            ref.read(txSearchOpenProvider.notifier).toggle();
+            if (!txSearchOpen) {
+              ref.read(txFilterOpenProvider.notifier).set(false);
+            }
+          },
+        ),
+        _AppBarIconButton(
+          tooltip: 'Filter transactions',
+          icon: Icons.tune_rounded,
+          active: txFilterOpen,
+          onPressed: () {
+            ref.read(txFilterOpenProvider.notifier).toggle();
+            if (!txFilterOpen) {
+              ref.read(txSearchOpenProvider.notifier).set(false);
+            }
+          },
+        ),
+      ],
+      if (isAccounts) ...[
+        _AppBarIconButton(
+          tooltip: 'Search accounts',
+          icon: accountsSearchOpen
+              ? Icons.search_off_rounded
+              : Icons.search_rounded,
+          active: accountsSearchOpen,
+          onPressed: () =>
+              ref.read(accountsSearchOpenProvider.notifier).toggle(),
+        ),
+        _AppBarIconButton(
+          tooltip: 'Add new account',
+          icon: Icons.add_circle_outline_rounded,
+          active: false,
+          onPressed: () => ref.read(accountsAddTriggerProvider.notifier).fire(),
+        ),
+      ],
+      if (isAnalysis)
+        _AppBarIconButton(
+          tooltip: 'Filter analysis',
+          icon: Icons.tune_rounded,
+          active: analysisFilterOpen,
+          onPressed: () =>
+              ref.read(analysisFilterOpenProvider.notifier).toggle(),
+        ),
+      IconButton(
+        tooltip: 'Notifications',
+        padding: EdgeInsets.zero,
+        constraints: const BoxConstraints(minWidth: 34, minHeight: 34),
+        onPressed: () => context.push('/notifications'),
+        icon: Badge(
+          isLabelVisible: notifications.isNotEmpty,
+          label: Text(
+            '${notifications.length}',
+            style: const TextStyle(fontSize: 9),
+          ),
+          backgroundColor: tokens.warning,
+          textColor: Colors.black,
+          child: const Icon(
+            Icons.notifications_none_rounded,
+            size: 20,
+            color: Colors.white,
+          ),
+        ),
+      ),
+      const SizedBox(width: 4),
+    ];
 
     return GradientScaffoldBody(
       child: Scaffold(
         backgroundColor: Colors.transparent,
-        appBar: _FixedGradientAppBar(
-          title: _titles[idx],
-          showLogo: isHome,
-          centered: isHome,
-          collapseProgress: scrollProgress,
-          collapsedSubtitle: welcomeText,
-          actions: [
-            if (idx == 1 || idx == 2 || idx == 4)
-              InkWell(
-                borderRadius: BorderRadius.circular(16),
-                onTap: () => _showScopeSheet(
-                  context,
-                  ref,
-                  snap?.people ?? const [],
-                  snap?.households ?? const [],
-                ),
-                child: Container(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 8,
-                    vertical: 4,
-                  ),
-                  margin: const EdgeInsets.symmetric(vertical: 10),
-                  decoration: BoxDecoration(
-                    color: Colors.white.withValues(alpha: 0.16),
-                    borderRadius: BorderRadius.circular(14),
-                    border: Border.all(
-                      color: Colors.white.withValues(alpha: 0.25),
-                      width: 0.7,
-                    ),
-                  ),
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      const Icon(
-                        Icons.person_outline,
-                        size: 14,
-                        color: Colors.white,
-                      ),
-                      const SizedBox(width: 3),
-                      ConstrainedBox(
-                        constraints: const BoxConstraints(maxWidth: 82),
-                        child: Text(
-                          scope.label,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(
-                            fontSize: 10.5,
-                            fontWeight: FontWeight.w600,
-                            color: Colors.white,
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              ),
-            IconButton(
-              tooltip: 'Notifications',
-              onPressed: () => context.push('/notifications'),
-              icon: Badge(
-                isLabelVisible: notifications.isNotEmpty,
-                label: Text(
-                  '${notifications.length}',
-                  style: const TextStyle(fontSize: 9),
-                ),
-                backgroundColor: tokens.warning,
-                textColor: Colors.black,
-                child: const Icon(
-                  Icons.notifications_none_rounded,
-                  size: 21,
-                  color: Colors.white,
-                ),
-              ),
-            ),
-            const SizedBox(width: 4),
-          ],
+        appBar: _UniversalGradientAppBar(
+          appName: 'Smart Money',
+          subtitle: pageSubtitle,
+          collapseProgress: isHome ? scrollProgress : 0.0,
+          isHome: isHome,
+          actions: actions,
+          actionCount: actions.length - 1, // exclude trailing SizedBox
         ),
         body: navigationShell,
         bottomNavigationBar: _FixedSevenSlotBottomBar(
@@ -146,228 +161,141 @@ class SmartMoneyShell extends ConsumerWidget {
       ),
     );
   }
+}
 
-  static String _formatWelcome(int index, String fullName) =>
-      WelcomeMessages.formatAt(index, fullName);
+class _AppBarIconButton extends StatelessWidget {
+  const _AppBarIconButton({
+    required this.tooltip,
+    required this.icon,
+    required this.active,
+    required this.onPressed,
+  });
 
-  void _showScopeSheet(
-    BuildContext context,
-    WidgetRef ref,
-    List<dynamic> people,
-    List<dynamic> households,
-  ) {
-    final current = ref.read(appScopeProvider);
-    showModalBottomSheet<void>(
-      context: context,
-      builder: (ctx) => SafeArea(
-        child: Padding(
-          padding: const EdgeInsets.fromLTRB(14, 0, 14, 14),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              const Text(
-                'Viewing Scope',
-                style: TextStyle(fontSize: 15, fontWeight: FontWeight.w700),
-              ),
-              const SizedBox(height: 6),
-              ListTile(
-                dense: true,
-                leading: const Icon(Icons.public, size: 20),
-                title: const Text('All records'),
-                trailing: current.type == ScopeType.all
-                    ? const Icon(Icons.check, size: 18)
-                    : null,
-                onTap: () {
-                  ref.read(appScopeProvider.notifier).setScope(AppScope.all);
-                  Navigator.pop(ctx);
-                },
-              ),
-              if (people.isNotEmpty) ...[
-                const Divider(),
-                Padding(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 12,
-                    vertical: 4,
-                  ),
-                  child: Text(
-                    'People',
-                    style: Theme.of(ctx).textTheme.labelSmall,
-                  ),
-                ),
-                for (final p in people)
-                  ListTile(
-                    dense: true,
-                    leading: CircleAvatar(
-                      radius: 12,
-                      child: Text(
-                        p.initials as String,
-                        style: const TextStyle(fontSize: 9),
-                      ),
-                    ),
-                    title: Text(p.name as String),
-                    trailing:
-                        current.type == ScopeType.person && current.id == p.id
-                        ? const Icon(Icons.check, size: 18)
-                        : null,
-                    onTap: () {
-                      ref
-                          .read(appScopeProvider.notifier)
-                          .setScope(
-                            AppScope(
-                              type: ScopeType.person,
-                              id: p.id as String,
-                              label: p.name as String,
-                            ),
-                          );
-                      Navigator.pop(ctx);
-                    },
-                  ),
-              ],
-              if (households.isNotEmpty) ...[
-                const Divider(),
-                Padding(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 12,
-                    vertical: 4,
-                  ),
-                  child: Text(
-                    'Households',
-                    style: Theme.of(ctx).textTheme.labelSmall,
-                  ),
-                ),
-                for (final h in households)
-                  ListTile(
-                    dense: true,
-                    leading: const Icon(Icons.home_work_outlined, size: 20),
-                    title: Text(h.name as String),
-                    trailing:
-                        current.type == ScopeType.household &&
-                            current.id == h.id
-                        ? const Icon(Icons.check, size: 18)
-                        : null,
-                    onTap: () {
-                      ref
-                          .read(appScopeProvider.notifier)
-                          .setScope(
-                            AppScope(
-                              type: ScopeType.household,
-                              id: h.id as String,
-                              label: h.name as String,
-                            ),
-                          );
-                      Navigator.pop(ctx);
-                    },
-                  ),
-              ],
-            ],
-          ),
-        ),
+  final String tooltip;
+  final IconData icon;
+  final bool active;
+  final VoidCallback onPressed;
+
+  @override
+  Widget build(BuildContext context) {
+    return IconButton(
+      tooltip: tooltip,
+      padding: EdgeInsets.zero,
+      constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
+      onPressed: onPressed,
+      icon: Container(
+        padding: const EdgeInsets.all(5),
+        decoration: active
+            ? BoxDecoration(
+                color: Colors.white.withValues(alpha: 0.22),
+                borderRadius: BorderRadius.circular(10),
+              )
+            : null,
+        child: Icon(icon, size: 19, color: Colors.white),
       ),
     );
   }
 }
 
-class _FixedGradientAppBar extends StatelessWidget
+/// Universal gradient app bar shared across ALL primary tabs:
+/// Centered Smart Money logo + app name, with current page name underneath
+/// (smoothly transitioning into the personalized welcome message on Home scroll).
+class _UniversalGradientAppBar extends StatelessWidget
     implements PreferredSizeWidget {
-  const _FixedGradientAppBar({
-    required this.title,
-    this.showLogo = false,
-    this.centered = false,
-    this.collapseProgress = 0.0,
-    this.collapsedSubtitle,
-    this.actions = const [],
+  const _UniversalGradientAppBar({
+    required this.appName,
+    required this.subtitle,
+    required this.collapseProgress,
+    required this.isHome,
+    required this.actions,
+    required this.actionCount,
   });
 
-  final String title;
-  final bool showLogo;
-  final bool centered;
+  final String appName;
+  final String subtitle;
   final double collapseProgress;
-  final String? collapsedSubtitle;
+  final bool isHome;
   final List<Widget> actions;
+  final int actionCount;
 
   @override
-  Size get preferredSize => Size.fromHeight(centered ? 56 : 50);
+  Size get preferredSize => const Size.fromHeight(58);
 
   @override
   Widget build(BuildContext context) {
     final tokens = SmartMoneyTokens.of(context);
-    final t = collapseProgress.clamp(0.0, 1.0);
+    final t = isHome ? collapseProgress.clamp(0.0, 1.0) : 0.0;
+    final logoSize = isHome ? (27 - (3 * t)) : 25.0;
+    final titleSize = isHome ? (16.5 - (1.2 * t)) : 15.5;
+
+    final titleBlock = Column(
+      mainAxisAlignment: MainAxisAlignment.center,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Transform.translate(
+          offset: Offset(0, -1.0 * t),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              SmartMoneyLogo(size: logoSize),
+              const SizedBox(width: 6),
+              Flexible(
+                child: Text(
+                  appName,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: titleSize,
+                    fontWeight: FontWeight.w800,
+                    color: tokens.onChrome,
+                    letterSpacing: -0.2,
+                    height: 1.05,
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 1),
+        AnimatedSwitcher(
+          duration: const Duration(milliseconds: 180),
+          child: Text(
+            subtitle,
+            key: ValueKey(subtitle),
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            textAlign: TextAlign.center,
+            style: TextStyle(
+              fontSize: 10.5,
+              fontWeight: FontWeight.w600,
+              color: tokens.onChrome.withValues(alpha: 0.88),
+              height: 1.15,
+            ),
+          ),
+        ),
+      ],
+    );
+
     return Container(
       decoration: BoxDecoration(gradient: tokens.chromeGradient),
       child: SafeArea(
         bottom: false,
         child: SizedBox(
-          height: centered ? 56 : 50,
-          child: centered
-              ? Stack(
+          height: 58,
+          child: LayoutBuilder(
+            builder: (context, constraints) {
+              final rightWidth = (actionCount * 34.0) + 6.0;
+              final canTrueCenter =
+                  constraints.maxWidth >= (rightWidth * 2) + 148;
+              if (canTrueCenter) {
+                return Stack(
                   alignment: Alignment.center,
                   children: [
-                    // Centered logo + title smoothly lifting up as user scrolls down
                     Padding(
-                      padding: const EdgeInsets.symmetric(horizontal: 52),
-                      child: Column(
-                        mainAxisAlignment: MainAxisAlignment.center,
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Transform.translate(
-                            offset: Offset(0, -1.5 * t),
-                            child: Row(
-                              mainAxisSize: MainAxisSize.min,
-                              mainAxisAlignment: MainAxisAlignment.center,
-                              children: [
-                                if (showLogo) ...[
-                                  SmartMoneyLogo(size: 28 - (4 * t)),
-                                  const SizedBox(width: 7),
-                                ],
-                                Flexible(
-                                  child: Text(
-                                    title,
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
-                                    style: TextStyle(
-                                      fontSize: 16.5 - (1.5 * t),
-                                      fontWeight: FontWeight.w800,
-                                      color: tokens.onChrome,
-                                      letterSpacing: -0.2,
-                                      height: 1.08,
-                                    ),
-                                  ),
-                                ),
-                              ],
-                            ),
-                          ),
-                          if (collapsedSubtitle != null)
-                            ClipRect(
-                              child: Align(
-                                alignment: Alignment.topCenter,
-                                heightFactor: t,
-                                child: Opacity(
-                                  opacity: t,
-                                  child: Transform.translate(
-                                    offset: Offset(0, 6 * (1 - t)),
-                                    child: Text(
-                                      collapsedSubtitle!,
-                                      maxLines: 1,
-                                      overflow: TextOverflow.ellipsis,
-                                      textAlign: TextAlign.center,
-                                      style: TextStyle(
-                                        fontSize: 11,
-                                        fontWeight: FontWeight.w500,
-                                        color: tokens.onChrome.withValues(
-                                          alpha: 0.92,
-                                        ),
-                                        height: 1.2,
-                                      ),
-                                    ),
-                                  ),
-                                ),
-                              ),
-                            ),
-                        ],
-                      ),
+                      padding: EdgeInsets.symmetric(horizontal: rightWidth),
+                      child: titleBlock,
                     ),
-                    // Right-aligned notification icon only
                     Positioned(
                       right: 0,
                       child: Row(
@@ -376,30 +304,22 @@ class _FixedGradientAppBar extends StatelessWidget
                       ),
                     ),
                   ],
-                )
-              : Row(
-                  children: [
-                    const SizedBox(width: 12),
-                    if (showLogo) ...[
-                      const SmartMoneyLogo(size: 30),
-                      const SizedBox(width: 8),
-                    ],
-                    Expanded(
-                      child: Text(
-                        title,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          fontSize: 16.5,
-                          fontWeight: FontWeight.w700,
-                          color: tokens.onChrome,
-                          letterSpacing: -0.2,
-                        ),
-                      ),
+                );
+              }
+              return Row(
+                children: [
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Align(
+                      alignment: Alignment.centerLeft,
+                      child: titleBlock,
                     ),
-                    ...actions,
-                  ],
-                ),
+                  ),
+                  Row(mainAxisSize: MainAxisSize.min, children: actions),
+                ],
+              );
+            },
+          ),
         ),
       ),
     );

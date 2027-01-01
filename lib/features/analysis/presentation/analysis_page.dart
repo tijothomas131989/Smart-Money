@@ -44,6 +44,7 @@ class _AnalysisPageState extends ConsumerState<AnalysisPage> {
     final tokens = SmartMoneyTokens.of(context);
     final reporting = ref.watch(reportingCurrencyProvider);
     final scope = ref.watch(appScopeProvider);
+    final filterOpen = ref.watch(analysisFilterOpenProvider);
 
     return snapAsync.when(
       loading: () => const Center(child: CircularProgressIndicator()),
@@ -73,38 +74,109 @@ class _AnalysisPageState extends ConsumerState<AnalysisPage> {
         return ListView(
           padding: const EdgeInsets.fromLTRB(10, 8, 10, 20),
           children: [
-            Row(
-              children: [
-                Expanded(
-                  child: Text(
-                    'Scope: ${scope.label} • Base: $reporting',
-                    style: TextStyle(
-                      fontSize: 11,
-                      fontWeight: FontWeight.w600,
-                      color: tokens.textSecondary,
-                    ),
-                  ),
-                ),
-                DropdownButton<int>(
-                  value: _daysBack,
-                  isDense: true,
-                  underline: const SizedBox.shrink(),
-                  style: TextStyle(
-                    fontSize: 11.5,
-                    fontWeight: FontWeight.w700,
-                    color: tokens.primary,
-                  ),
-                  items: const [
-                    DropdownMenuItem(value: 30, child: Text('Last 30d')),
-                    DropdownMenuItem(value: 90, child: Text('Last 90d')),
-                    DropdownMenuItem(value: 365, child: Text('Last 1y')),
-                    DropdownMenuItem(value: 0, child: Text('All time')),
-                  ],
-                  onChanged: (v) => setState(() => _daysBack = v ?? 90),
-                ),
-              ],
+            // Smoothly expandable Filter panel triggered from universal app bar
+            AnimatedSize(
+              duration: const Duration(milliseconds: 220),
+              curve: Curves.easeOutCubic,
+              child: filterOpen
+                  ? Padding(
+                      padding: const EdgeInsets.only(bottom: 8),
+                      child: CompactPanel(
+                        padding: const EdgeInsets.all(10),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              'Period & Scope (${scope.label} • $reporting)',
+                              style: TextStyle(
+                                fontSize: 11.5,
+                                fontWeight: FontWeight.w700,
+                                color: tokens.textPrimary,
+                              ),
+                            ),
+                            const SizedBox(height: 6),
+                            Wrap(
+                              spacing: 6,
+                              runSpacing: 6,
+                              children: [
+                                for (final p in const [
+                                  (30, 'Last 30d'),
+                                  (90, 'Last 90d'),
+                                  (365, 'Last 1y'),
+                                  (0, 'All time'),
+                                ])
+                                  ChoiceChip(
+                                    label: Text(
+                                      p.$2,
+                                      style: const TextStyle(fontSize: 11),
+                                    ),
+                                    selected: _daysBack == p.$1,
+                                    onSelected: (_) =>
+                                        setState(() => _daysBack = p.$1),
+                                  ),
+                              ],
+                            ),
+                            const SizedBox(height: 6),
+                            Wrap(
+                              spacing: 6,
+                              runSpacing: 6,
+                              children: [
+                                ChoiceChip(
+                                  label: const Text(
+                                    'All records',
+                                    style: TextStyle(fontSize: 11),
+                                  ),
+                                  selected: scope.type == ScopeType.all,
+                                  onSelected: (_) => ref
+                                      .read(appScopeProvider.notifier)
+                                      .setScope(AppScope.all),
+                                ),
+                                for (final person in snap.people)
+                                  ChoiceChip(
+                                    label: Text(
+                                      person.name,
+                                      style: const TextStyle(fontSize: 11),
+                                    ),
+                                    selected:
+                                        scope.type == ScopeType.person &&
+                                        scope.id == person.id,
+                                    onSelected: (_) => ref
+                                        .read(appScopeProvider.notifier)
+                                        .setScope(
+                                          AppScope(
+                                            type: ScopeType.person,
+                                            id: person.id,
+                                            label: person.name,
+                                          ),
+                                        ),
+                                  ),
+                                for (final house in snap.households)
+                                  ChoiceChip(
+                                    label: Text(
+                                      house.name,
+                                      style: const TextStyle(fontSize: 11),
+                                    ),
+                                    selected:
+                                        scope.type == ScopeType.household &&
+                                        scope.id == house.id,
+                                    onSelected: (_) => ref
+                                        .read(appScopeProvider.notifier)
+                                        .setScope(
+                                          AppScope(
+                                            type: ScopeType.household,
+                                            id: house.id,
+                                            label: house.name,
+                                          ),
+                                        ),
+                                  ),
+                              ],
+                            ),
+                          ],
+                        ),
+                      ),
+                    )
+                  : const SizedBox.shrink(),
             ),
-            const SizedBox(height: 6),
             SingleChildScrollView(
               scrollDirection: Axis.horizontal,
               child: Row(

@@ -59,11 +59,11 @@ void main() {
       expect(find.text('Currency Converter'), findsOneWidget);
       expect(find.text('Investments'), findsNothing);
 
-      expect(find.text('Home'), findsOneWidget);
-      expect(find.text('Accounts'), findsOneWidget);
-      expect(find.text('Wealth'), findsOneWidget);
-      expect(find.text('Analysis'), findsOneWidget);
-      expect(find.text('Settings'), findsOneWidget);
+      expect(find.text('Home'), findsWidgets);
+      expect(find.text('Accounts'), findsWidgets);
+      expect(find.text('Wealth'), findsWidgets);
+      expect(find.text('Analysis'), findsWidgets);
+      expect(find.text('Settings'), findsWidgets);
 
       // Tap central FAB -> all 8 required actions appear
       await tester.tap(find.byIcon(Icons.add_rounded));
@@ -81,19 +81,19 @@ void main() {
       await tester.tapAt(const Offset(20, 20));
       await tester.pumpAndSettle();
 
-      await tester.tap(find.text('Accounts'));
+      await tester.tap(find.text('Accounts').last);
       await tester.pumpAndSettle();
       expect(find.text('Shared Expenses & Settlements'), findsOneWidget);
 
-      await tester.tap(find.text('Wealth'));
+      await tester.tap(find.text('Wealth').last);
       await tester.pumpAndSettle();
       expect(find.text('Holdings & Charity'), findsOneWidget);
 
-      await tester.tap(find.text('Analysis'));
+      await tester.tap(find.text('Analysis').last);
       await tester.pumpAndSettle();
       expect(find.text('Cash Flow'), findsOneWidget);
 
-      await tester.tap(find.text('Settings'));
+      await tester.tap(find.text('Settings').last);
       await tester.pumpAndSettle();
       expect(find.text('Theme & Appearance'), findsOneWidget);
       await tester.tap(find.text('Theme & Appearance'));
