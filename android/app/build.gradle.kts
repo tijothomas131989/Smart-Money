@@ -32,7 +32,6 @@ android {
         targetSdk = 36
         versionCode = flutter.versionCode
         versionName = flutter.versionName
-        multiDexEnabled = true
     }
 
     signingConfigs {
@@ -47,6 +46,26 @@ android {
                 keyPassword = keystoreProperties.getProperty("keyPassword")
                     ?: System.getenv("KEY_PASSWORD")
             }
+        }
+    }
+
+    packaging {
+        resources {
+            excludes += setOf(
+                "META-INF/DEPENDENCIES",
+                "META-INF/LICENSE",
+                "META-INF/LICENSE.txt",
+                "META-INF/LICENSE.md",
+                "META-INF/NOTICE",
+                "META-INF/NOTICE.txt",
+                "META-INF/NOTICE.md",
+                "META-INF/AL2.0",
+                "META-INF/LGPL2.1",
+                "META-INF/androidx/*/LICENSE.txt",
+                "META-INF/androidx/*/*/LICENSE.txt",
+                "META-INF/com.android.tools/**",
+                "DebugProbesKt.bin"
+            )
         }
     }
 

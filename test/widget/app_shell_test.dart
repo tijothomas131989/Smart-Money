@@ -9,6 +9,8 @@ import 'package:smart_money/core/finance/repository_contract.dart';
 import 'package:smart_money/core/logging/app_logger.dart';
 import 'package:smart_money/core/security/security_service.dart';
 
+import '../helpers/test_db.dart';
+
 void main() {
   late AppLogger logger;
   late AppDatabase db;
@@ -17,7 +19,7 @@ void main() {
 
   setUpAll(() async {
     logger = AppLogger();
-    db = await AppDatabase.openForTesting(logger: logger);
+    db = await openTestDatabase(logger: logger);
     repo = SqliteSmartMoneyRepository(appDb: db, logger: logger);
     snapshot = (await repo.loadSnapshot()).valueOrNull!;
   });

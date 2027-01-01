@@ -12,6 +12,8 @@ import 'package:smart_money/core/finance/scaled_decimal.dart';
 import 'package:smart_money/core/logging/app_logger.dart';
 import 'package:smart_money/core/security/security_service.dart';
 
+import '../helpers/test_db.dart';
+
 void main() {
   late AppDatabase db;
   late SqliteSmartMoneyRepository repo;
@@ -19,7 +21,7 @@ void main() {
 
   setUp(() async {
     logger = AppLogger();
-    db = await AppDatabase.openForTesting(logger: logger);
+    db = await openTestDatabase(logger: logger);
     repo = SqliteSmartMoneyRepository(appDb: db, logger: logger);
   });
 
@@ -359,7 +361,7 @@ void main() {
     });
     final filePath = '${tmpDir.path}/persist.db';
 
-    final db1 = await AppDatabase.openForTesting(filePath: filePath);
+    final db1 = await openTestDatabase(filePath: filePath);
     final repo1 = SqliteSmartMoneyRepository(appDb: db1, logger: AppLogger());
     final person = (await repo1.savePerson(
       name: 'Maya',
@@ -399,7 +401,7 @@ void main() {
     await db1.close();
 
     // Reopen from disk -> data must survive identically!
-    final db2 = await AppDatabase.openForTesting(filePath: filePath);
+    final db2 = await openTestDatabase(filePath: filePath);
     final repo2 = SqliteSmartMoneyRepository(appDb: db2, logger: AppLogger());
     final snap2 = (await repo2.loadSnapshot()).valueOrNull!;
     expect(snap2.accounts.length, 1);

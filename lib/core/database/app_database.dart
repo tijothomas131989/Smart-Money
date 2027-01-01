@@ -1,16 +1,12 @@
-import 'dart:io';
-
-import 'package:flutter/foundation.dart';
 import 'package:path/path.dart' as p;
-import 'package:path_provider/path_provider.dart';
-import 'package:sqflite/sqflite.dart' as sqflite;
-import 'package:sqflite_common_ffi/sqflite_ffi.dart';
+import 'package:sqflite/sqflite.dart';
 
 import '../finance/money.dart';
 import '../logging/app_logger.dart';
 
 /// Authoritative SQLite database lifecycle & versioned MigrationRunner.
-/// Uses `sqflite` on Android/iOS and `sqflite_common_ffi` on desktop/tests.
+/// Uses Android/iOS platform SQLite via `sqflite` (zero bundled `libsqlite3.so`).
+/// Automated tests inject `databaseFactoryFfi` through [openWithFactory].
 class AppDatabase {
   AppDatabase._(this.db, this.pathLabel, this.schemaVersion);
 
@@ -22,18 +18,8 @@ class AppDatabase {
   final int schemaVersion;
 
   static Future<AppDatabase> openPersistent({required AppLogger logger}) async {
-    final String dbPath;
-    if (!kIsWeb &&
-        (Platform.isLinux || Platform.isWindows || Platform.isMacOS)) {
-      sqfliteFfiInit();
-      databaseFactory = databaseFactoryFfi;
-      final dir = await getApplicationSupportDirectory();
-      await dir.create(recursive: true);
-      dbPath = p.join(dir.path, _dbFileName);
-    } else {
-      final dir = await sqflite.getDatabasesPath();
-      dbPath = p.join(dir, _dbFileName);
-    }
+    final dir = await getDatabasesPath();
+    final dbPath = p.join(dir, _dbFileName);
 
     final db = await databaseFactory.openDatabase(
       dbPath,
@@ -53,13 +39,13 @@ class AppDatabase {
     return AppDatabase._(db, dbPath, currentSchemaVersion);
   }
 
-  /// Opens an isolated SQLite database (in-memory or temp path) for automated tests.
-  static Future<AppDatabase> openForTesting({
+  /// Opens an isolated SQLite database using an injected [DatabaseFactory]
+  /// (used by automated tests and desktop runners without bundling FFI libs on Android).
+  static Future<AppDatabase> openWithFactory({
+    required DatabaseFactory factory,
     String? filePath,
     AppLogger? logger,
   }) async {
-    sqfliteFfiInit();
-    final factory = databaseFactoryFfi;
     final path = filePath ?? inMemoryDatabasePath;
     final log = logger ?? AppLogger();
     final db = await factory.openDatabase(
@@ -609,6 +595,3 @@ class AppDatabase {
 
   Future<void> close() => db.close();
 }
-
-/// Helper alias to avoid leaking sqflite import names into unrelated files.
-typedef Sqflite = sqflite.Sqflite;
