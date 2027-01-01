@@ -6,7 +6,7 @@ This document defines everything needed to publish **Smart Money** to the Google
 
 - **Application ID:** `com.tijothomas.smart_money` (set in `android/app/build.gradle.kts`; update before first Play Store upload if you want a custom reverse-domain ID).
 - **App Display Name:** `Smart Money`
-- **Version:** Managed in `pubspec.yaml` (`version: 1.0.0+1` → `versionName: 1.0.0`, `versionCode: 1`). Always increment the build number (`+N`) for each Play upload.
+- **Version:** Managed in `pubspec.yaml` (`version: 1.0.0+1` → `versionName: 1.0.0`, `versionCode: 1`). In GitHub Actions, `.github/workflows/ci_release.yml` automatically passes `--build-number=max(pubspecBuild, github.run_number)` so every CI build has a strictly increasing `versionCode` for in-place updates and Play Store uploads.
 - **Permissions (Minimal):**
   - `android.permission.INTERNET` — HTTPS live exchange-rate fetching only.
   - `android.permission.USE_BIOMETRIC` — Optional device biometric app lock.
@@ -30,18 +30,22 @@ keytool -genkey -v -keystore ~/smart-money-upload.jks \
 
 Keep `smart-money-upload.jks` and its passwords safely backed up outside Git.
 
-## 3. GitHub Actions CI/CD Secrets (Signed Play Store AAB)
+## 3. GitHub Actions CI/CD Secrets (Signed Play Store AAB & Seamless In-Place Updates)
 
 In GitHub → Repository **Settings → Secrets and variables → Actions**, add:
 
 | Secret | Value |
 |---|---|
-| `KEYSTORE_BASE64` | `base64 -w 0 ~/smart-money-upload.jks` |
+| `KEYSTORE_BASE64` | `base64 -w 0 ~/smart-money-upload.jks` (macOS: `base64 -i ~/smart-money-upload.jks \| tr -d '\n'`) |
 | `KEYSTORE_PASSWORD` | Your keystore password |
 | `KEY_ALIAS` | `smartmoney` |
 | `KEY_PASSWORD` | Your key password |
 
-When those 4 secrets exist, `.github/workflows/ci_release.yml` automatically signs `app-release.aab` and `app-release.apk` with your upload key. When absent (e.g., initial public CI builds), it still builds verified release APK/AAB artifacts unsigned/debug-signed clearly labeled as **unsigned-for-testing** so CI stays green.
+When those 4 secrets exist, `.github/workflows/ci_release.yml` automatically signs `app-release.aab` and every split-per-ABI APK with your persistent upload key and prints the SHA-256 certificate fingerprint and `versionCode` in the job summary.
+- **First switch only:** Take a backup in **Settings → Backup & Restore**, uninstall the old debug-signed test APK once, and install the first `release-signed` APK.
+- **Every update after that:** Install directly over the existing app with **no uninstall and no data loss** (both direct APK updates and Google Play updates).
+- When those secrets are absent, every ephemeral CI runner generates a **different random debug key**, which forces Android to reject in-place updates (`INSTALL_FAILED_UPDATE_INCOMPATIBLE`) and requires uninstalling before installing.
+- If only some (1–3 of 4) secrets are set, CI fails immediately to prevent accidentally shipping a debug-signed build.
 
 ## 4. Google Play Console Data Safety Form Guide
 
