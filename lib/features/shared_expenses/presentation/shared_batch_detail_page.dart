@@ -1,10 +1,11 @@
-import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:intl/intl.dart';
+import 'package:material_ui/material_ui.dart';
 
 import '../../../app/providers.dart';
 import '../../../app/shell/smart_money_shell.dart';
+import '../../../core/design_system/components/change_history_sheet.dart';
 import '../../../core/design_system/components/compact_components.dart';
 import '../../../core/design_system/theme/smart_money_theme.dart';
 
@@ -16,12 +17,30 @@ class SharedBatchDetailPage extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final snapAsync = ref.watch(financialSnapshotProvider);
     final tokens = SmartMoneyTokens.of(context);
+    final dateFmt = ref.watch(dateFormatProvider);
 
     return GradientScaffoldBody(
       child: Scaffold(
         backgroundColor: Colors.transparent,
-        appBar: const SmartMoneySecondaryAppBar(
+        appBar: SmartMoneySecondaryAppBar(
           title: 'Shared Purchase Details',
+          actions: [
+            IconButton(
+              tooltip: 'Change history',
+              icon: const Icon(
+                Icons.history_rounded,
+                color: Colors.white,
+                size: 20,
+              ),
+              onPressed: () => showChangeHistorySheet(
+                context,
+                ref,
+                entityType: 'shared_batch',
+                entityId: batchId,
+                title: 'Shared Purchase',
+              ),
+            ),
+          ],
         ),
         body: snapAsync.when(
           loading: () => const Center(child: CircularProgressIndicator()),
@@ -43,6 +62,7 @@ class SharedBatchDetailPage extends ConsumerWidget {
             }
             final personById = {for (final p in snap.people) p.id: p.name};
             final accById = {for (final a in snap.accounts) a.id: a.name};
+            final reversed = batch.status == 'reversed';
 
             return ListView(
               padding: const EdgeInsets.all(10),
@@ -61,6 +81,9 @@ class SharedBatchDetailPage extends ConsumerWidget {
                                 fontSize: 16,
                                 fontWeight: FontWeight.w700,
                                 color: tokens.textPrimary,
+                                decoration: reversed
+                                    ? TextDecoration.lineThrough
+                                    : null,
                               ),
                             ),
                           ),
@@ -69,14 +92,19 @@ class SharedBatchDetailPage extends ConsumerWidget {
                             style: TextStyle(
                               fontSize: 16,
                               fontWeight: FontWeight.w800,
-                              color: tokens.primary,
+                              color: reversed
+                                  ? tokens.textSecondary
+                                  : tokens.primary,
+                              decoration: reversed
+                                  ? TextDecoration.lineThrough
+                                  : null,
                             ),
                           ),
                         ],
                       ),
                       const SizedBox(height: 3),
                       Text(
-                        'Paid by ${personById[batch.payerPersonId] ?? '?'} via ${accById[batch.paymentAccountId] ?? 'Account'} • ${DateFormat('dd MMM yyyy').format(batch.occurredAt.toLocal())}',
+                        'Paid by ${personById[batch.payerPersonId] ?? '?'} via ${accById[batch.paymentAccountId] ?? 'Account'} • ${DateFormat(dateFmt).format(batch.occurredAt.toLocal())}${reversed ? ' • REVERSED' : ''}',
                         style: TextStyle(
                           fontSize: 11,
                           color: tokens.textSecondary,
@@ -85,6 +113,7 @@ class SharedBatchDetailPage extends ConsumerWidget {
                       const SizedBox(height: 8),
                       Wrap(
                         spacing: 6,
+                        runSpacing: 6,
                         children: [
                           OutlinedButton.icon(
                             onPressed: () => context.push(
@@ -100,6 +129,39 @@ class SharedBatchDetailPage extends ConsumerWidget {
                             icon: const Icon(Icons.date_range, size: 15),
                             label: const Text('Open Period'),
                           ),
+                          if (!reversed)
+                            OutlinedButton.icon(
+                              style: OutlinedButton.styleFrom(
+                                foregroundColor: tokens.danger,
+                              ),
+                              onPressed: () async {
+                                final reason = await showReasonDialog(
+                                  context,
+                                  title: 'Reverse Shared Purchase?',
+                                  description: 'This reverses both the shared batch allocations and its linked payer outflow transaction while retaining full history.',
+                                );
+                                if (reason == null) return;
+                                final res = await ref
+                                    .read(smartMoneyRepositoryProvider)
+                                    .reverseSharedBatch(
+                                      id: batch.id,
+                                      reason: reason,
+                                    );
+                                if (!context.mounted) return;
+                                res.fold(
+                                  onSuccess: (_) => ref
+                                      .read(financialSnapshotProvider.notifier)
+                                      .refresh(),
+                                  onFailure: (f) =>
+                                      ScaffoldMessenger.of(context)
+                                          .showSnackBar(
+                                            SnackBar(content: Text(f.message)),
+                                          ),
+                                );
+                              },
+                              icon: const Icon(Icons.undo_rounded, size: 15),
+                              label: const Text('Reverse Batch'),
+                            ),
                         ],
                       ),
                     ],
@@ -177,7 +239,7 @@ class SharedBatchDetailPage extends ConsumerWidget {
                       ],
                     ),
                   ),
-                CompactSectionHeader(title: 'Batch Allocation Totals'),
+                const CompactSectionHeader(title: 'Batch Allocation Totals'),
                 CompactPanel(
                   padding: EdgeInsets.zero,
                   child: ListView.separated(

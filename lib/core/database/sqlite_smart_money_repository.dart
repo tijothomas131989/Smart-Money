@@ -1955,6 +1955,71 @@ class SqliteSmartMoneyRepository implements SmartMoneyRepository {
   }
 
   @override
+  Future<Result<void>> reverseSharedBatch({
+    required String id,
+    required String reason,
+  }) async {
+    final cleanReason = reason.trim();
+    if (cleanReason.isEmpty) {
+      return const FailureResult(
+        ValidationFailure('Please provide a reason for reversing this batch.'),
+      );
+    }
+    try {
+      await _db.transaction((txn) async {
+        final rows = await txn.query(
+          'shared_purchase_batches',
+          where: 'id = ?',
+          whereArgs: [id],
+        );
+        if (rows.isEmpty) {
+          throw const NotFoundFailure('Shared purchase batch not found.');
+        }
+        final batch = rows.first;
+        if (batch['status'] == 'reversed') {
+          throw const ConflictFailure(
+            'Shared purchase batch is already reversed.',
+          );
+        }
+        final nowIso = _nowIso();
+        await txn.update(
+          'shared_purchase_batches',
+          {'status': 'reversed', 'updated_at': nowIso},
+          where: 'id = ?',
+          whereArgs: [id],
+        );
+        final linkedTxId = batch['linked_transaction_id'] as String?;
+        if (linkedTxId != null) {
+          await txn.update(
+            'transactions',
+            {
+              'is_reversed': 1,
+              'reversal_reason': cleanReason,
+              'updated_at': nowIso,
+            },
+            where: 'id = ?',
+            whereArgs: [linkedTxId],
+          );
+        }
+        await _logChange(
+          txn,
+          'shared_batch',
+          id,
+          'reverse',
+          'Reversed shared batch: $cleanReason',
+        );
+      });
+      return const Success(null);
+    } on AppFailure catch (f) {
+      return FailureResult(f);
+    } catch (e) {
+      return FailureResult(
+        DatabaseFailure('Could not reverse shared purchase batch.', cause: e),
+      );
+    }
+  }
+
+  @override
   Future<Result<SettlementEntity>> recordSettlement({
     required String periodId,
     String? batchId,
@@ -2063,6 +2128,71 @@ class SqliteSmartMoneyRepository implements SmartMoneyRepository {
     } catch (e) {
       return FailureResult(
         DatabaseFailure('Could not record settlement.', cause: e),
+      );
+    }
+  }
+
+  @override
+  Future<Result<void>> reverseSettlement({
+    required String id,
+    required String reason,
+  }) async {
+    final cleanReason = reason.trim();
+    if (cleanReason.isEmpty) {
+      return const FailureResult(
+        ValidationFailure(
+          'Please provide a reason for reversing this settlement.',
+        ),
+      );
+    }
+    try {
+      await _db.transaction((txn) async {
+        final rows = await txn.query(
+          'settlements',
+          where: 'id = ?',
+          whereArgs: [id],
+        );
+        if (rows.isEmpty) {
+          throw const NotFoundFailure('Settlement record not found.');
+        }
+        final s = rows.first;
+        if (s['status'] == 'reversed') {
+          throw const ConflictFailure('Settlement is already reversed.');
+        }
+        final nowIso = _nowIso();
+        await txn.update(
+          'settlements',
+          {'status': 'reversed'},
+          where: 'id = ?',
+          whereArgs: [id],
+        );
+        final linkedTxId = s['linked_transaction_id'] as String?;
+        if (linkedTxId != null) {
+          await txn.update(
+            'transactions',
+            {
+              'is_reversed': 1,
+              'reversal_reason': cleanReason,
+              'updated_at': nowIso,
+            },
+            where: 'id = ?',
+            whereArgs: [linkedTxId],
+          );
+        }
+        await _logChange(
+          txn,
+          'settlement',
+          id,
+          'reverse',
+          'Reversed settlement: $cleanReason',
+        );
+      });
+      return const Success(null);
+    } on AppFailure catch (f) {
+      return FailureResult(f);
+    } catch (e) {
+      return FailureResult(
+        DatabaseFailure('Could not reverse settlement.', cause: e),
       );
     }
   }
@@ -2587,6 +2717,125 @@ class SqliteSmartMoneyRepository implements SmartMoneyRepository {
     } catch (e) {
       return FailureResult(
         DatabaseFailure('Could not record loan repayment.', cause: e),
+      );
+    }
+  }
+
+  @override
+  Future<Result<void>> reverseLoanRepayment({
+    required String id,
+    required String reason,
+  }) async {
+    final cleanReason = reason.trim();
+    if (cleanReason.isEmpty) {
+      return const FailureResult(
+        ValidationFailure(
+          'Please provide a reason for reversing this repayment.',
+        ),
+      );
+    }
+    try {
+      await _db.transaction((txn) async {
+        final rows = await txn.query(
+          'loan_repayments',
+          where: 'id = ?',
+          whereArgs: [id],
+        );
+        if (rows.isEmpty) {
+          throw const NotFoundFailure('Loan repayment not found.');
+        }
+        final rep = rows.first;
+        if (rep['status'] == 'reversed') {
+          throw const ConflictFailure('Loan repayment is already reversed.');
+        }
+        final loanId = rep['loan_id'] as String;
+        final nowIso = _nowIso();
+        await txn.update(
+          'loan_repayments',
+          {'status': 'reversed'},
+          where: 'id = ?',
+          whereArgs: [id],
+        );
+        final linkedTxId = rep['linked_transaction_id'] as String?;
+        if (linkedTxId != null) {
+          await txn.update(
+            'transactions',
+            {
+              'is_reversed': 1,
+              'reversal_reason': cleanReason,
+              'updated_at': nowIso,
+            },
+            where: 'id = ?',
+            whereArgs: [linkedTxId],
+          );
+        }
+        // Recalculate loan status after reversal
+        final loanRows = await txn.query(
+          'loans',
+          where: 'id = ?',
+          whereArgs: [loanId],
+        );
+        if (loanRows.isNotEmpty) {
+          final activeReps = await txn.query(
+            'loan_repayments',
+            where: 'loan_id = ? AND status = ?',
+            whereArgs: [loanId, 'active'],
+          );
+          var pPaid = BigInt.zero;
+          for (final r in activeReps) {
+            pPaid += BigInt.parse(r['principal_minor'] as String);
+          }
+          final origP = BigInt.parse(
+            loanRows.first['principal_minor'] as String,
+          );
+          final nextStatus = pPaid >= origP ? 'closed' : 'active';
+          await txn.update(
+            'loans',
+            {'status': nextStatus, 'updated_at': nowIso},
+            where: 'id = ?',
+            whereArgs: [loanId],
+          );
+        }
+        await _logChange(
+          txn,
+          'loan',
+          loanId,
+          'reverse_repayment',
+          'Reversed repayment $id: $cleanReason',
+        );
+      });
+      return const Success(null);
+    } on AppFailure catch (f) {
+      return FailureResult(f);
+    } catch (e) {
+      return FailureResult(
+        DatabaseFailure('Could not reverse loan repayment.', cause: e),
+      );
+    }
+  }
+
+  @override
+  Future<Result<void>> setLoanStatus(String id, LoanStatus status) async {
+    try {
+      await _db.transaction((txn) async {
+        await txn.update(
+          'loans',
+          {'status': status.dbValue, 'updated_at': _nowIso()},
+          where: 'id = ?',
+          whereArgs: [id],
+        );
+        await _logChange(
+          txn,
+          'loan',
+          id,
+          status.dbValue,
+          'Loan status set to ${status.label}',
+        );
+      });
+      return const Success(null);
+    } catch (e) {
+      return FailureResult(
+        DatabaseFailure('Could not update loan status.', cause: e),
       );
     }
   }

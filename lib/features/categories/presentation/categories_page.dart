@@ -1,5 +1,5 @@
-import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:material_ui/material_ui.dart';
 
 import '../../../app/providers.dart';
 import '../../../app/shell/smart_money_shell.dart';
@@ -113,23 +113,48 @@ class _CategoriesPageState extends ConsumerState<CategoriesPage> {
                                   color: tokens.textSecondary,
                                 ),
                               ),
-                              trailing: IconButton(
-                                tooltip: c.isArchived ? 'Restore' : 'Archive',
-                                icon: Icon(
-                                  c.isArchived
-                                      ? Icons.unarchive_outlined
-                                      : Icons.archive_outlined,
-                                  size: 18,
-                                ),
-                                onPressed: () async {
-                                  await ref
-                                      .read(smartMoneyRepositoryProvider)
-                                      .setCategoryArchived(c.id, !c.isArchived);
-                                  await ref
-                                      .read(financialSnapshotProvider.notifier)
-                                      .refresh();
-                                },
+                              trailing: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  IconButton(
+                                    tooltip: 'Rename',
+                                    icon: const Icon(
+                                      Icons.edit_outlined,
+                                      size: 18,
+                                    ),
+                                    onPressed: () => _openCategoryDialog(
+                                      context,
+                                      existing: c,
+                                    ),
+                                  ),
+                                  IconButton(
+                                    tooltip: c.isArchived
+                                        ? 'Restore'
+                                        : 'Archive',
+                                    icon: Icon(
+                                      c.isArchived
+                                          ? Icons.unarchive_outlined
+                                          : Icons.archive_outlined,
+                                      size: 18,
+                                    ),
+                                    onPressed: () async {
+                                      await ref
+                                          .read(smartMoneyRepositoryProvider)
+                                          .setCategoryArchived(
+                                            c.id,
+                                            !c.isArchived,
+                                          );
+                                      await ref
+                                          .read(
+                                            financialSnapshotProvider.notifier,
+                                          )
+                                          .refresh();
+                                    },
+                                  ),
+                                ],
                               ),
+                              onTap: () =>
+                                  _openCategoryDialog(context, existing: c),
                             );
                           },
                         ),
@@ -147,18 +172,21 @@ class _CategoriesPageState extends ConsumerState<CategoriesPage> {
     );
   }
 
-  Future<void> _openCategoryDialog(BuildContext context) async {
-    final nameCtrl = TextEditingController();
-    var selectedKind = _kindFilter;
+  Future<void> _openCategoryDialog(
+    BuildContext context, {
+    CategoryEntity? existing,
+  }) async {
+    final nameCtrl = TextEditingController(text: existing?.name ?? '');
+    var selectedKind = existing?.kind ?? _kindFilter;
     String? error;
 
     await showDialog<void>(
       context: context,
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setState) => AlertDialog(
-          title: const Text(
-            'New Category',
-            style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700),
+          title: Text(
+            existing == null ? 'New Category' : 'Edit Category',
+            style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w700),
           ),
           content: Column(
             mainAxisSize: MainAxisSize.min,
@@ -197,7 +225,12 @@ class _CategoriesPageState extends ConsumerState<CategoriesPage> {
                 }
                 final res = await ref
                     .read(smartMoneyRepositoryProvider)
-                    .saveCategory(name: nameCtrl.text, kind: selectedKind);
+                    .saveCategory(
+                      id: existing?.id,
+                      name: nameCtrl.text,
+                      kind: selectedKind,
+                      iconKey: existing?.iconKey ?? 'category',
+                    );
                 if (!ctx.mounted) return;
                 res.fold(
                   onSuccess: (_) async {

@@ -1,10 +1,11 @@
-import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:intl/intl.dart';
+import 'package:material_ui/material_ui.dart';
 
 import '../../../app/providers.dart';
 import '../../../app/shell/smart_money_shell.dart';
+import '../../../core/design_system/components/change_history_sheet.dart';
 import '../../../core/design_system/components/compact_components.dart';
 import '../../../core/design_system/theme/smart_money_theme.dart';
 import '../../../core/finance/domain_models.dart';
@@ -18,11 +19,55 @@ class SharedPeriodDetailPage extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final snapAsync = ref.watch(financialSnapshotProvider);
     final tokens = SmartMoneyTokens.of(context);
+    final dateFmt = ref.watch(dateFormatProvider);
 
     return GradientScaffoldBody(
       child: Scaffold(
         backgroundColor: Colors.transparent,
-        appBar: const SmartMoneySecondaryAppBar(title: 'Shared Expense Period'),
+        appBar: SmartMoneySecondaryAppBar(
+          title: 'Shared Expense Period',
+          actions: [
+            if (snapAsync.value != null)
+              Builder(
+                builder: (ctx) {
+                  final p = snapAsync.value!.periods
+                      .where((x) => x.id == periodId)
+                      .firstOrNull;
+                  if (p == null) return const SizedBox.shrink();
+                  return Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      IconButton(
+                        tooltip: 'Change history',
+                        icon: const Icon(
+                          Icons.history_rounded,
+                          color: Colors.white,
+                          size: 20,
+                        ),
+                        onPressed: () => showChangeHistorySheet(
+                          context,
+                          ref,
+                          entityType: 'shared_period',
+                          entityId: p.id,
+                          title: p.name,
+                        ),
+                      ),
+                      if (p.status == SharedPeriodStatus.open)
+                        IconButton(
+                          tooltip: 'Edit period',
+                          icon: const Icon(
+                            Icons.edit_outlined,
+                            color: Colors.white,
+                            size: 20,
+                          ),
+                          onPressed: () => _editPeriodDialog(context, ref, p),
+                        ),
+                    ],
+                  );
+                },
+              ),
+          ],
+        ),
         body: snapAsync.when(
           loading: () => const Center(child: CircularProgressIndicator()),
           error: (e, _) => Center(child: CompactErrorState(message: '$e')),
@@ -51,6 +96,9 @@ class SharedPeriodDetailPage extends ConsumerWidget {
             final balances =
                 ref.watch(sharedBalancesByPeriodProvider)[period.id] ??
                 const [];
+            final mainCreditor = balances
+                .where((r) => r.dueToReceive.isPositive)
+                .firstOrNull;
 
             var totalSpent = Money.zero(period.currencyCode);
             for (final b in batches.where((x) => x.status != 'reversed')) {
@@ -92,7 +140,7 @@ class SharedPeriodDetailPage extends ConsumerWidget {
                       ),
                       const SizedBox(height: 3),
                       Text(
-                        '${DateFormat('dd MMM yyyy').format(period.startDate.toLocal())} – ${DateFormat('dd MMM yyyy').format(period.endDate.toLocal())} • Period total: ${totalSpent.format()}',
+                        '${DateFormat(dateFmt).format(period.startDate.toLocal())} – ${DateFormat(dateFmt).format(period.endDate.toLocal())} • Period total: ${totalSpent.format()}',
                         style: TextStyle(
                           fontSize: 11.5,
                           color: tokens.textSecondary,
@@ -210,6 +258,31 @@ class SharedPeriodDetailPage extends ConsumerWidget {
                                     ),
                                   ),
                                   StatusBadge.fromSettlement(ctx, row.status),
+                                  if (row.outstandingOwed.isPositive &&
+                                      mainCreditor != null &&
+                                      mainCreditor.personId !=
+                                          row.personId) ...[
+                                    const SizedBox(width: 6),
+                                    TextButton(
+                                      style: TextButton.styleFrom(
+                                        visualDensity: VisualDensity.compact,
+                                        padding: const EdgeInsets.symmetric(
+                                          horizontal: 8,
+                                        ),
+                                      ),
+                                      onPressed: () {
+                                        final amt = row.outstandingOwed
+                                            .toPlainString();
+                                        context.push(
+                                          '/forms/settlement?periodId=${period.id}&from=${row.personId}&to=${mainCreditor.personId}&amount=$amt',
+                                        );
+                                      },
+                                      child: const Text(
+                                        'Settle',
+                                        style: TextStyle(fontSize: 11),
+                                      ),
+                                    ),
+                                  ],
                                 ],
                               ),
                               const SizedBox(height: 4),
@@ -301,7 +374,7 @@ class SharedPeriodDetailPage extends ConsumerWidget {
                             ),
                           ),
                           subtitle: Text(
-                            'Paid by ${personById[b.payerPersonId] ?? '?'} • ${b.items.length} item(s) • ${DateFormat('dd MMM').format(b.occurredAt.toLocal())}',
+                            'Paid by ${personById[b.payerPersonId] ?? '?'} • ${b.items.length} item(s) • ${DateFormat(dateFmt).format(b.occurredAt.toLocal())}',
                             style: const TextStyle(fontSize: 10.5),
                           ),
                           trailing: Text(
@@ -335,22 +408,28 @@ class SharedPeriodDetailPage extends ConsumerWidget {
                       separatorBuilder: (_, _) => const Divider(),
                       itemBuilder: (ctx, i) {
                         final s = settlements[i];
+                        final reversed = s.status == 'reversed';
                         return ListTile(
                           dense: true,
                           leading: Icon(
                             Icons.handshake_outlined,
                             size: 19,
-                            color: tokens.transfer,
+                            color: reversed
+                                ? tokens.textSecondary
+                                : tokens.transfer,
                           ),
                           title: Text(
                             '${personById[s.fromPersonId] ?? '?'} → ${personById[s.toPersonId] ?? '?'}',
-                            style: const TextStyle(
+                            style: TextStyle(
                               fontSize: 12.5,
                               fontWeight: FontWeight.w600,
+                              decoration: reversed
+                                  ? TextDecoration.lineThrough
+                                  : null,
                             ),
                           ),
                           subtitle: Text(
-                            '${DateFormat('dd MMM yyyy').format(s.settledAt.toLocal())}${s.notes != null ? ' • ${s.notes}' : ''}',
+                            '${DateFormat(dateFmt).format(s.settledAt.toLocal())}${reversed ? ' • Reversed' : ''}${s.notes != null ? ' • ${s.notes}' : ''}',
                             style: const TextStyle(fontSize: 10.5),
                           ),
                           trailing: Text(
@@ -358,9 +437,13 @@ class SharedPeriodDetailPage extends ConsumerWidget {
                             style: TextStyle(
                               fontSize: 12.5,
                               fontWeight: FontWeight.w700,
-                              color: tokens.transfer,
+                              color: reversed
+                                  ? tokens.textSecondary
+                                  : tokens.transfer,
                             ),
                           ),
+                          onTap: () =>
+                              context.push('/shared/settlements/${s.id}'),
                         );
                       },
                     ),
@@ -371,5 +454,120 @@ class SharedPeriodDetailPage extends ConsumerWidget {
         ),
       ),
     );
+  }
+
+  Future<void> _editPeriodDialog(
+    BuildContext context,
+    WidgetRef ref,
+    SharedExpensePeriodEntity period,
+  ) async {
+    final nameCtrl = TextEditingController(text: period.name);
+    final notesCtrl = TextEditingController(text: period.notes ?? '');
+    var start = period.startDate.toLocal();
+    var end = period.endDate.toLocal();
+    String? error;
+
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setState) => AlertDialog(
+          title: const Text(
+            'Edit Shared Period',
+            style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700),
+          ),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              TextField(
+                controller: nameCtrl,
+                decoration: InputDecoration(
+                  labelText: 'Period name *',
+                  errorText: error,
+                ),
+              ),
+              const SizedBox(height: 8),
+              Row(
+                children: [
+                  Expanded(
+                    child: OutlinedButton(
+                      onPressed: () async {
+                        final p = await showDatePicker(
+                          context: ctx,
+                          initialDate: start,
+                          firstDate: DateTime(2020),
+                          lastDate: DateTime(2035),
+                        );
+                        if (p != null) setState(() => start = p);
+                      },
+                      child: Text(
+                        'From ${DateFormat('dd MMM').format(start)}',
+                        style: const TextStyle(fontSize: 11),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 6),
+                  Expanded(
+                    child: OutlinedButton(
+                      onPressed: () async {
+                        final p = await showDatePicker(
+                          context: ctx,
+                          initialDate: end,
+                          firstDate: DateTime(2020),
+                          lastDate: DateTime(2035),
+                        );
+                        if (p != null) setState(() => end = p);
+                      },
+                      child: Text(
+                        'To ${DateFormat('dd MMM').format(end)}',
+                        style: const TextStyle(fontSize: 11),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 8),
+              TextField(
+                controller: notesCtrl,
+                decoration: const InputDecoration(labelText: 'Notes'),
+              ),
+            ],
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx),
+              child: const Text('Cancel'),
+            ),
+            FilledButton(
+              onPressed: () async {
+                final res = await ref
+                    .read(smartMoneyRepositoryProvider)
+                    .saveSharedPeriod(
+                      id: period.id,
+                      name: nameCtrl.text,
+                      householdId: period.householdId,
+                      currencyCode: period.currencyCode,
+                      startDate: start,
+                      endDate: end,
+                      notes: notesCtrl.text,
+                    );
+                if (!ctx.mounted) return;
+                res.fold(
+                  onSuccess: (_) async {
+                    await ref
+                        .read(financialSnapshotProvider.notifier)
+                        .refresh();
+                    if (ctx.mounted) Navigator.pop(ctx);
+                  },
+                  onFailure: (f) => setState(() => error = f.message),
+                );
+              },
+              child: const Text('Save'),
+            ),
+          ],
+        ),
+      ),
+    );
+    nameCtrl.dispose();
+    notesCtrl.dispose();
   }
 }

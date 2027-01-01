@@ -1,10 +1,11 @@
-import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:intl/intl.dart';
+import 'package:material_ui/material_ui.dart';
 
 import '../../../app/providers.dart';
 import '../../../app/shell/smart_money_shell.dart';
+import '../../../core/design_system/components/change_history_sheet.dart';
 import '../../../core/design_system/components/compact_components.dart';
 import '../../../core/design_system/theme/smart_money_theme.dart';
 import '../../../core/finance/domain_models.dart';
@@ -19,11 +20,55 @@ class InvestmentDetailPage extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final snapAsync = ref.watch(financialSnapshotProvider);
     final tokens = SmartMoneyTokens.of(context);
+    final dateFmt = ref.watch(dateFormatProvider);
 
     return GradientScaffoldBody(
       child: Scaffold(
         backgroundColor: Colors.transparent,
-        appBar: const SmartMoneySecondaryAppBar(title: 'Investment Details'),
+        appBar: SmartMoneySecondaryAppBar(
+          title: 'Investment Details',
+          actions: [
+            if (snapAsync.value != null)
+              Builder(
+                builder: (ctx) {
+                  final inv = snapAsync.value!.investments
+                      .where((i) => i.id == investmentId)
+                      .firstOrNull;
+                  if (inv == null) return const SizedBox.shrink();
+                  return Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      IconButton(
+                        tooltip: 'Change history',
+                        icon: const Icon(
+                          Icons.history_rounded,
+                          color: Colors.white,
+                          size: 20,
+                        ),
+                        onPressed: () => showChangeHistorySheet(
+                          context,
+                          ref,
+                          entityType: 'investment',
+                          entityId: inv.id,
+                          title: inv.name,
+                        ),
+                      ),
+                      IconButton(
+                        tooltip: 'Edit investment',
+                        icon: const Icon(
+                          Icons.edit_outlined,
+                          color: Colors.white,
+                          size: 20,
+                        ),
+                        onPressed: () =>
+                            _editInvestmentDialog(context, ref, inv),
+                      ),
+                    ],
+                  );
+                },
+              ),
+          ],
+        ),
         body: snapAsync.when(
           loading: () => const Center(child: CircularProgressIndicator()),
           error: (e, _) => Center(child: CompactErrorState(message: '$e')),
@@ -70,6 +115,14 @@ class InvestmentDetailPage extends ConsumerWidget {
                             ),
                           ),
                           CurrencyBadge(code: inv.currencyCode),
+                          if (inv.status != 'active') ...[
+                            const SizedBox(width: 5),
+                            StatusBadge(
+                              label: 'Archived',
+                              color: tokens.textSecondary,
+                              icon: Icons.archive_outlined,
+                            ),
+                          ],
                         ],
                       ),
                       Text(
@@ -79,6 +132,14 @@ class InvestmentDetailPage extends ConsumerWidget {
                           color: tokens.textSecondary,
                         ),
                       ),
+                      if (inv.notes != null)
+                        Text(
+                          inv.notes!,
+                          style: TextStyle(
+                            fontSize: 10.5,
+                            color: tokens.textSecondary,
+                          ),
+                        ),
                       const SizedBox(height: 10),
                       Row(
                         children: [
@@ -120,10 +181,51 @@ class InvestmentDetailPage extends ConsumerWidget {
                           ),
                         ),
                       const SizedBox(height: 10),
-                      FilledButton.icon(
-                        onPressed: () => _addValuationDialog(context, ref, inv),
-                        icon: const Icon(Icons.update, size: 16),
-                        label: const Text('Record New Valuation'),
+                      Wrap(
+                        spacing: 6,
+                        runSpacing: 6,
+                        children: [
+                          FilledButton.icon(
+                            onPressed: () =>
+                                _addValuationDialog(context, ref, inv),
+                            icon: const Icon(Icons.update, size: 16),
+                            label: const Text('Record Valuation'),
+                          ),
+                          OutlinedButton.icon(
+                            onPressed: () async {
+                              final next = inv.status == 'active'
+                                  ? 'archived'
+                                  : 'active';
+                              final ok = await showConfirmDialog(
+                                context,
+                                title: next == 'archived'
+                                    ? 'Archive ${inv.name}?'
+                                    : 'Reactivate ${inv.name}?',
+                                message: 'Valuation history stays preserved in reports.',
+                                confirmLabel: next == 'archived'
+                                    ? 'Archive'
+                                    : 'Reactivate',
+                              );
+                              if (ok) {
+                                await ref
+                                    .read(smartMoneyRepositoryProvider)
+                                    .setInvestmentStatus(inv.id, next);
+                                await ref
+                                    .read(financialSnapshotProvider.notifier)
+                                    .refresh();
+                              }
+                            },
+                            icon: Icon(
+                              inv.status == 'active'
+                                  ? Icons.archive_outlined
+                                  : Icons.unarchive_outlined,
+                              size: 15,
+                            ),
+                            label: Text(
+                              inv.status == 'active' ? 'Archive' : 'Reactivate',
+                            ),
+                          ),
+                        ],
                       ),
                     ],
                   ),
@@ -157,7 +259,7 @@ class InvestmentDetailPage extends ConsumerWidget {
                             ),
                           ),
                           subtitle: Text(
-                            '${v.source.label} • ${DateFormat('dd MMM yyyy').format(v.valuedAt.toLocal())}${v.notes != null ? ' • ${v.notes}' : ''}',
+                            '${v.source.label} • ${DateFormat(dateFmt).format(v.valuedAt.toLocal())}${v.notes != null ? ' • ${v.notes}' : ''}',
                             style: const TextStyle(fontSize: 10.5),
                           ),
                         );
@@ -170,6 +272,114 @@ class InvestmentDetailPage extends ConsumerWidget {
         ),
       ),
     );
+  }
+
+  Future<void> _editInvestmentDialog(
+    BuildContext context,
+    WidgetRef ref,
+    InvestmentEntity inv,
+  ) async {
+    final nameCtrl = TextEditingController(text: inv.name);
+    final investedCtrl = TextEditingController(
+      text: inv.investedAmount.toPlainString(),
+    );
+    final notesCtrl = TextEditingController(text: inv.notes ?? '');
+    var group = inv.groupType;
+    String? error;
+
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setState) => AlertDialog(
+          title: const Text(
+            'Edit Investment',
+            style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700),
+          ),
+          content: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                TextField(
+                  controller: nameCtrl,
+                  decoration: InputDecoration(
+                    labelText: 'Name *',
+                    errorText: error,
+                  ),
+                ),
+                const SizedBox(height: 8),
+                DropdownButtonFormField<InvestmentGroup>(
+                  initialValue: group,
+                  decoration: const InputDecoration(labelText: 'Grouping'),
+                  items: InvestmentGroup.values
+                      .map(
+                        (g) => DropdownMenuItem(value: g, child: Text(g.label)),
+                      )
+                      .toList(),
+                  onChanged: (v) => setState(() => group = v ?? group),
+                ),
+                const SizedBox(height: 8),
+                TextField(
+                  controller: investedCtrl,
+                  keyboardType: const TextInputType.numberWithOptions(
+                    decimal: true,
+                  ),
+                  decoration: InputDecoration(
+                    labelText: 'Invested principal (${inv.currencyCode}) *',
+                  ),
+                ),
+                const SizedBox(height: 8),
+                TextField(
+                  controller: notesCtrl,
+                  decoration: const InputDecoration(labelText: 'Notes'),
+                ),
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx),
+              child: const Text('Cancel'),
+            ),
+            FilledButton(
+              onPressed: () async {
+                final m = Money.tryParse(investedCtrl.text, inv.currencyCode);
+                if (m == null || m.isNegative) {
+                  setState(() => error = 'Enter a valid invested amount.');
+                  return;
+                }
+                final res = await ref
+                    .read(smartMoneyRepositoryProvider)
+                    .saveInvestment(
+                      id: inv.id,
+                      name: nameCtrl.text,
+                      groupType: group,
+                      accountId: inv.accountId,
+                      personId: inv.personId,
+                      householdId: inv.householdId,
+                      currencyCode: inv.currencyCode,
+                      investedAmount: m,
+                      notes: notesCtrl.text,
+                    );
+                if (!ctx.mounted) return;
+                res.fold(
+                  onSuccess: (_) async {
+                    await ref
+                        .read(financialSnapshotProvider.notifier)
+                        .refresh();
+                    if (ctx.mounted) Navigator.pop(ctx);
+                  },
+                  onFailure: (f) => setState(() => error = f.message),
+                );
+              },
+              child: const Text('Save'),
+            ),
+          ],
+        ),
+      ),
+    );
+    nameCtrl.dispose();
+    investedCtrl.dispose();
+    notesCtrl.dispose();
   }
 
   Future<void> _addValuationDialog(

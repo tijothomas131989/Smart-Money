@@ -173,6 +173,37 @@ final reportingCurrencyProvider =
       ReportingCurrencyNotifier.new,
     );
 
+class DateFormatNotifier extends Notifier<String> {
+  static const List<String> supportedPatterns = [
+    'dd MMM yyyy',
+    'dd/MM/yyyy',
+    'MM/dd/yyyy',
+    'yyyy-MM-dd',
+  ];
+
+  @override
+  String build() {
+    final snap = ref.read(financialSnapshotProvider).value;
+    final stored = snap?.preferences['date_format'];
+    if (stored != null && supportedPatterns.contains(stored)) {
+      return stored;
+    }
+    return supportedPatterns.first;
+  }
+
+  Future<void> setPattern(String pattern) async {
+    if (!supportedPatterns.contains(pattern)) return;
+    state = pattern;
+    await ref
+        .read(smartMoneyRepositoryProvider)
+        .setPreference('date_format', pattern);
+  }
+}
+
+final dateFormatProvider = NotifierProvider<DateFormatNotifier, String>(
+  DateFormatNotifier.new,
+);
+
 // ---------------------------------------------------------------------------
 // Derived selectors (strictly computed via FinancialEngine)
 // ---------------------------------------------------------------------------

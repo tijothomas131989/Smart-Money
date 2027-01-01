@@ -193,6 +193,10 @@ abstract class SmartMoneyRepository {
     String? idempotencyKey,
     required List<SharedItemDraft> items,
   });
+  Future<Result<void>> reverseSharedBatch({
+    required String id,
+    required String reason,
+  });
   Future<Result<SettlementEntity>> recordSettlement({
     required String periodId,
     String? batchId,
@@ -203,6 +207,10 @@ abstract class SmartMoneyRepository {
     required DateTime settledAt,
     String? notes,
     String? idempotencyKey,
+  });
+  Future<Result<void>> reverseSettlement({
+    required String id,
+    required String reason,
   });
 
   // Wealth: Investments & Loans
@@ -260,6 +268,11 @@ abstract class SmartMoneyRepository {
     String? notes,
     String? idempotencyKey,
   });
+  Future<Result<void>> reverseLoanRepayment({
+    required String id,
+    required String reason,
+  });
+  Future<Result<void>> setLoanStatus(String id, LoanStatus status);
 
   // Exchange rates
   Future<Result<List<ExchangeRateRecord>>> getExchangeRates();

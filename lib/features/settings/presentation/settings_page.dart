@@ -250,6 +250,102 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
                   );
                 },
               ),
+              const Divider(),
+              ListTile(
+                dense: true,
+                leading: const Icon(Icons.date_range_outlined, size: 20),
+                title: const Text(
+                  'Date Format',
+                  style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
+                ),
+                trailing: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(
+                      ref.watch(dateFormatProvider),
+                      style: TextStyle(
+                        fontSize: 11.5,
+                        color: tokens.textSecondary,
+                      ),
+                    ),
+                    const Icon(Icons.chevron_right, size: 18),
+                  ],
+                ),
+                onTap: () async {
+                  await showModalBottomSheet<void>(
+                    context: context,
+                    builder: (ctx) => SafeArea(
+                      child: ListView(
+                        shrinkWrap: true,
+                        children: [
+                          for (final pat
+                              in DateFormatNotifier.supportedPatterns)
+                            ListTile(
+                              dense: true,
+                              title: Text(pat),
+                              trailing: ref.read(dateFormatProvider) == pat
+                                  ? const Icon(Icons.check, size: 18)
+                                  : null,
+                              onTap: () async {
+                                await ref
+                                    .read(dateFormatProvider.notifier)
+                                    .setPattern(pat);
+                                if (ctx.mounted) Navigator.pop(ctx);
+                              },
+                            ),
+                        ],
+                      ),
+                    ),
+                  );
+                },
+              ),
+              const Divider(),
+              ListTile(
+                dense: true,
+                leading: const Icon(Icons.privacy_tip_outlined, size: 20),
+                title: const Text(
+                  'Privacy & About Smart Money',
+                  style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
+                ),
+                trailing: const Icon(Icons.chevron_right, size: 18),
+                onTap: () => showDialog<void>(
+                  context: context,
+                  builder: (ctx) => AlertDialog(
+                    title: const Row(
+                      children: [
+                        SmartMoneyLogo(size: 32),
+                        SizedBox(width: 8),
+                        Text(
+                          'Smart Money',
+                          style: TextStyle(
+                            fontSize: 16,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                      ],
+                    ),
+                    content: const SingleChildScrollView(
+                      child: Text(
+                        'Version 1.0.0+1\n'
+                        'Take control of your money, secure your future.\n\n'
+                        'Local-first Privacy Guarantee:\n'
+                        '• All financial records live strictly on your device in SQLite.\n'
+                        '• No cloud account server, no ads, no third-party tracking.\n'
+                        '• HTTPS calls fetch currency rates only using 3-letter ISO codes.\n'
+                        '• Exported backups use AES-256-GCM authenticated encryption.\n'
+                        '• Android auto-backup is disabled for financial safety.',
+                        style: TextStyle(fontSize: 12.5, height: 1.4),
+                      ),
+                    ),
+                    actions: [
+                      FilledButton(
+                        onPressed: () => Navigator.pop(ctx),
+                        child: const Text('Close'),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
             ],
           ),
         ),

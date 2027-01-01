@@ -1,7 +1,7 @@
-import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:intl/intl.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:uuid/uuid.dart';
 
 import '../../../app/providers.dart';
@@ -11,8 +11,18 @@ import '../../../core/finance/domain_models.dart';
 import '../../../core/finance/money.dart';
 
 class SettlementFormPage extends ConsumerStatefulWidget {
-  const SettlementFormPage({super.key, this.initialPeriodId});
+  const SettlementFormPage({
+    super.key,
+    this.initialPeriodId,
+    this.initialFromPersonId,
+    this.initialToPersonId,
+    this.initialAmount,
+  });
+
   final String? initialPeriodId;
+  final String? initialFromPersonId;
+  final String? initialToPersonId;
+  final String? initialAmount;
 
   @override
   ConsumerState<SettlementFormPage> createState() => _SettlementFormPageState();
@@ -24,7 +34,7 @@ class _SettlementFormPageState extends ConsumerState<SettlementFormPage> {
   String? _toPersonId;
   String? _destAccountId;
   DateTime _date = DateTime.now();
-  final _amountCtrl = TextEditingController();
+  late final TextEditingController _amountCtrl;
   final _notesCtrl = TextEditingController();
   bool _saving = false;
   String? _error;
@@ -34,6 +44,9 @@ class _SettlementFormPageState extends ConsumerState<SettlementFormPage> {
   void initState() {
     super.initState();
     _periodId = widget.initialPeriodId;
+    _fromPersonId = widget.initialFromPersonId;
+    _toPersonId = widget.initialToPersonId;
+    _amountCtrl = TextEditingController(text: widget.initialAmount ?? '');
     _idempotencyKey = const Uuid().v4();
   }
 
@@ -83,9 +96,9 @@ class _SettlementFormPageState extends ConsumerState<SettlementFormPage> {
             return ListView(
               padding: const EdgeInsets.all(10),
               children: [
-                CompactPanel(
+                const CompactPanel(
                   useSelectedGradient: true,
-                  child: const Text(
+                  child: Text(
                     'A settlement clears an amount owed from a shared purchase. It is tracked separately and NEVER counted as new income.',
                     style: TextStyle(fontSize: 11.5),
                   ),

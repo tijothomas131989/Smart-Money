@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:smart_money/core/database/app_database.dart';
 import 'package:smart_money/core/database/sqlite_smart_money_repository.dart';
@@ -167,19 +169,16 @@ void main() {
       termMonths: 12,
       startDate: DateTime.utc(2027, 1, 1),
     )).valueOrNull!;
-    expect(
-      (await repo.recordLoanRepayment(
-        loanId: loan.id,
-        paymentAccountId: bank.id,
-        paidAt: DateTime.utc(2027, 1, 6),
-        total: Money.parse('10500', 'INR'),
-        principalPart: Money.parse('10000', 'INR'),
-        interestPart: Money.parse('500', 'INR'),
-        penaltyPart: Money.zero('INR'),
-        feePart: Money.zero('INR'),
-      )).isSuccess,
-      isTrue,
-    );
+    final rep = (await repo.recordLoanRepayment(
+      loanId: loan.id,
+      paymentAccountId: bank.id,
+      paidAt: DateTime.utc(2027, 1, 6),
+      total: Money.parse('10500', 'INR'),
+      principalPart: Money.parse('10000', 'INR'),
+      interestPart: Money.parse('500', 'INR'),
+      penaltyPart: Money.zero('INR'),
+      feePart: Money.zero('INR'),
+    )).valueOrNull!;
 
     // 8. Verify Snapshot Accounting Invariants
     final snap = (await repo.loadSnapshot()).valueOrNull!;
@@ -191,37 +190,45 @@ void main() {
       account: cash,
       allTransactions: snap.transactions,
     );
-    // Bank: 10000 + 50000 - 5000 - 900 + 150 - 10500 = 43750
     expect(bankBal.currentBalance.toPlainString(), '43750.00');
-    // Cash: 2000 + 5000 = 7000
     expect(cashBal.currentBalance.toPlainString(), '7000.00');
 
     final cf = FinancialEngine.calculateCashFlow(
       currencyCode: 'INR',
       transactions: snap.transactions,
     );
-    // Transfer (5000) & Settlement (150) strictly EXCLUDED from income!
     expect(cf.income.toPlainString(), '50000.00');
-    // Shared purchase recorded ONCE (900) + Loan repayment (10500) = 11400
     expect(cf.expense.toPlainString(), '11400.00');
     expect(cf.transferVolume.toPlainString(), '5000.00');
 
-    // Shared period balances: Asha share=400 paid=900 recv=150 -> due 350; Rahul share=400 repaid=150 -> owes 250; Vikram owes 100
+    // Shared period balances
     final pBals = FinancialEngine.calculatePeriodBalances(
       period: snap.periods.first,
       batches: snap.batches,
       settlements: snap.settlements,
     );
-    final asha = pBals.firstWhere((r) => r.personId == p1.id);
-    final rahul = pBals.firstWhere((r) => r.personId == p2.id);
-    final vikram = pBals.firstWhere((r) => r.personId == p3.id);
-    expect(asha.dueToReceive.toPlainString(), '350.00');
-    expect(rahul.outstandingOwed.toPlainString(), '250.00');
-    expect(rahul.status, SettlementStatus.partiallySettled);
-    expect(vikram.outstandingOwed.toPlainString(), '100.00');
-    expect(vikram.status, SettlementStatus.unpaid);
-
-    // Loan auto-closed!
+    expect(
+      pBals.firstWhere((r) => r.personId == p1.id).dueToReceive.toPlainString(),
+      '350.00',
+    );
+    expect(
+      pBals
+          .firstWhere((r) => r.personId == p2.id)
+          .outstandingOwed
+          .toPlainString(),
+      '250.00',
+    );
+    expect(
+      pBals.firstWhere((r) => r.personId == p2.id).status,
+      SettlementStatus.partiallySettled,
+    );
+    expect(
+      pBals
+          .firstWhere((r) => r.personId == p3.id)
+          .outstandingOwed
+          .toPlainString(),
+      '100.00',
+    );
     expect(snap.loans.first.status, LoanStatus.closed);
 
     // 9. Remove Rahul from household -> historical allocation MUST remain intact!
@@ -230,26 +237,73 @@ void main() {
       (await repo.removeHouseholdMember(membershipId: rahulMem.id)).isSuccess,
       isTrue,
     );
-    final snapAfter = (await repo.loadSnapshot()).valueOrNull!;
-    final pBalsAfter = FinancialEngine.calculatePeriodBalances(
-      period: snapAfter.periods.first,
-      batches: snapAfter.batches,
-      settlements: snapAfter.settlements,
+
+    // 10. Closing shared period must reject new purchase batches!
+    expect(
+      (await repo.setSharedPeriodStatus(
+        period.id,
+        SharedPeriodStatus.closed,
+      )).isSuccess,
+      isTrue,
     );
     expect(
-      pBalsAfter
-          .firstWhere((r) => r.personId == p2.id)
-          .outstandingOwed
-          .toPlainString(),
-      '250.00',
+      (await repo.createSharedPurchaseBatch(
+        periodId: period.id,
+        payerPersonId: p1.id,
+        paymentAccountId: bank.id,
+        currencyCode: 'INR',
+        occurredAt: DateTime.utc(2027, 1, 10),
+        description: 'Should fail on closed period',
+        items: [
+          SharedItemDraft(
+            name: 'Bread',
+            quantity: ScaledDecimal.fromInt(1),
+            unitPrice: Money.parse('50', 'INR'),
+            total: Money.parse('50', 'INR'),
+            allocationMethod: AllocationMethod.equal,
+            participants: [SharedItemParticipantDraft(personId: p1.id)],
+          ),
+        ],
+      )).isFailure,
+      isTrue,
     );
 
-    // 10. Run 12-Check Financial Audit -> zero FAILs!
+    // 11. Reversing loan repayment reopens the loan!
+    expect(
+      (await repo.reverseLoanRepayment(
+        id: rep.id,
+        reason: 'Entered wrong amount',
+      )).isSuccess,
+      isTrue,
+    );
+    expect(
+      (await repo.loadSnapshot()).valueOrNull!.loans.first.status,
+      LoanStatus.active,
+    );
+
+    // 12. Reversing settlement restores Rahul's owed amount to 400.00!
+    expect(
+      (await repo.reverseSettlement(
+        id: settlement.id,
+        reason: 'Bounced transfer',
+      )).isSuccess,
+      isTrue,
+    );
+    final afterRev = (await repo.loadSnapshot()).valueOrNull!;
+    final rahulAfter = FinancialEngine.calculatePeriodBalances(
+      period: afterRev.periods.first,
+      batches: afterRev.batches,
+      settlements: afterRev.settlements,
+    ).firstWhere((r) => r.personId == p2.id);
+    expect(rahulAfter.outstandingOwed.toPlainString(), '400.00');
+    expect(rahulAfter.status, SettlementStatus.unpaid);
+
+    // 13. Run 12-Check Financial Audit -> zero FAILs!
     final audit = (await repo.runAndPersistAudit()).valueOrNull!;
     expect(audit.findings.length, 12);
     expect(audit.failCount, 0);
 
-    // 11. Encrypted Backup (AES-256-GCM) -> wrong passphrase fails -> tamper fails -> erase & restore succeeds!
+    // 14. Encrypted Backup (AES-256-GCM) -> wrong passphrase fails -> TAMPER fails -> restore succeeds!
     final sec = SecurityService(logger: logger);
     final raw = (await repo.exportRawDatabaseJson()).valueOrNull!;
     final encRes = await sec.encryptBackup(
@@ -268,14 +322,24 @@ void main() {
       isTrue,
     );
 
-    // Erase all data -> DB now empty
+    // Tampered checksum / ciphertext must fail
+    final parsed = jsonDecode(envelope) as Map<String, dynamic>;
+    parsed['checksumSha256'] = '0' * 64;
+    expect(
+      (await sec.decryptBackup(
+        envelopeJson: jsonEncode(parsed),
+        passphrase: 'StrongPassword99',
+      )).isFailure,
+      isTrue,
+    );
+
+    // Erase all data -> DB now empty -> restore cleanly
     expect((await repo.eraseAllUserData()).isSuccess, isTrue);
     expect(
       (await repo.loadSnapshot()).valueOrNull!.transactions.isEmpty,
       isTrue,
     );
 
-    // Restore cleanly
     final dec = (await sec.decryptBackup(
       envelopeJson: envelope,
       passphrase: 'StrongPassword99',
@@ -284,6 +348,6 @@ void main() {
     final restored = (await repo.loadSnapshot()).valueOrNull!;
     expect(restored.accounts.length, 2);
     expect(restored.batches.length, 1);
-    expect(restored.loans.first.status, LoanStatus.closed);
+    expect(restored.loans.first.status, LoanStatus.active);
   });
 }

@@ -673,41 +673,36 @@ class _HomeCurrencyConverterCardState
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Row(
-            children: [
-              Expanded(
-                flex: 3,
-                child: TextField(
-                  controller: _amountCtrl,
-                  keyboardType: const TextInputType.numberWithOptions(
-                    decimal: true,
-                  ),
-                  decoration: const InputDecoration(labelText: 'Amount'),
-                  onChanged: (_) => setState(() {}),
+          LayoutBuilder(
+            builder: (ctx, constraints) {
+              final amountField = TextField(
+                controller: _amountCtrl,
+                keyboardType: const TextInputType.numberWithOptions(
+                  decimal: true,
                 ),
-              ),
-              const SizedBox(width: 6),
-              Expanded(
-                flex: 2,
-                child: DropdownButtonFormField<String>(
-                  initialValue: _from,
-                  isDense: true,
-                  decoration: const InputDecoration(labelText: 'From'),
-                  items: widget.currencies
-                      .map(
-                        (c) => DropdownMenuItem(
-                          value: c.code,
-                          child: Text(
-                            c.code,
-                            style: const TextStyle(fontSize: 12),
-                          ),
+                decoration: const InputDecoration(labelText: 'Amount'),
+                onChanged: (_) => setState(() {}),
+              );
+              final fromField = DropdownButtonFormField<String>(
+                initialValue: _from,
+                isDense: true,
+                isExpanded: true,
+                decoration: const InputDecoration(labelText: 'From'),
+                items: widget.currencies
+                    .map(
+                      (c) => DropdownMenuItem(
+                        value: c.code,
+                        child: Text(
+                          c.code,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(fontSize: 12),
                         ),
-                      )
-                      .toList(),
-                  onChanged: (v) => setState(() => _from = v ?? _from),
-                ),
-              ),
-              IconButton(
+                      ),
+                    )
+                    .toList(),
+                onChanged: (v) => setState(() => _from = v ?? _from),
+              );
+              final swapBtn = IconButton(
                 tooltip: 'Swap currencies',
                 visualDensity: VisualDensity.compact,
                 onPressed: () => setState(() {
@@ -716,28 +711,51 @@ class _HomeCurrencyConverterCardState
                   _to = tmp;
                 }),
                 icon: const Icon(Icons.swap_horiz_rounded, size: 20),
-              ),
-              Expanded(
-                flex: 2,
-                child: DropdownButtonFormField<String>(
-                  initialValue: _to,
-                  isDense: true,
-                  decoration: const InputDecoration(labelText: 'To'),
-                  items: widget.currencies
-                      .map(
-                        (c) => DropdownMenuItem(
-                          value: c.code,
-                          child: Text(
-                            c.code,
-                            style: const TextStyle(fontSize: 12),
-                          ),
+              );
+              final toField = DropdownButtonFormField<String>(
+                initialValue: _to,
+                isDense: true,
+                isExpanded: true,
+                decoration: const InputDecoration(labelText: 'To'),
+                items: widget.currencies
+                    .map(
+                      (c) => DropdownMenuItem(
+                        value: c.code,
+                        child: Text(
+                          c.code,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(fontSize: 12),
                         ),
-                      )
-                      .toList(),
-                  onChanged: (v) => setState(() => _to = v ?? _to),
-                ),
-              ),
-            ],
+                      ),
+                    )
+                    .toList(),
+                onChanged: (v) => setState(() => _to = v ?? _to),
+              );
+              if (constraints.maxWidth < 380) {
+                return Column(
+                  children: [
+                    amountField,
+                    const SizedBox(height: 6),
+                    Row(
+                      children: [
+                        Expanded(child: fromField),
+                        swapBtn,
+                        Expanded(child: toField),
+                      ],
+                    ),
+                  ],
+                );
+              }
+              return Row(
+                children: [
+                  Expanded(flex: 3, child: amountField),
+                  const SizedBox(width: 6),
+                  Expanded(flex: 2, child: fromField),
+                  swapBtn,
+                  Expanded(flex: 2, child: toField),
+                ],
+              );
+            },
           ),
           const SizedBox(height: 8),
           Row(

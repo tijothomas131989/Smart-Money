@@ -61,6 +61,140 @@ void main() {
       expect(cached.freshnessAt(now), RateFreshness.cached);
       expect(stale.freshnessAt(now), RateFreshness.stale);
     });
+
+    test('tryConvert supports inverse and USD-pivot cross-rate conversion', () {
+      final now = DateTime.utc(2027, 1, 10);
+      final rates = [
+        ExchangeRateRecord(
+          baseCurrency: 'USD',
+          quoteCurrency: 'INR',
+          rate: ScaledDecimal.parse('80'),
+          provider: 'test',
+          fetchedAt: now,
+          sourceType: 'remote',
+        ),
+        ExchangeRateRecord(
+          baseCurrency: 'USD',
+          quoteCurrency: 'EUR',
+          rate: ScaledDecimal.parse('0.80'),
+          provider: 'test',
+          fetchedAt: now,
+          sourceType: 'remote',
+        ),
+      ];
+      // Inverse: 800 INR -> 10 USD
+      final inv = FinancialEngine.tryConvert(
+        amount: Money.parse('800', 'INR'),
+        targetCurrency: 'USD',
+        rates: rates,
+      );
+      expect(inv?.converted.toPlainString(), '10.00');
+      // Cross via USD: 100 EUR -> 125 USD -> 10,000 INR
+      final cross = FinancialEngine.tryConvert(
+        amount: Money.parse('100', 'EUR'),
+        targetCurrency: 'INR',
+        rates: rates,
+      );
+      expect(cross?.converted.toPlainString(), '10000.00');
+      // Missing rate returns null (never invents)
+      expect(
+        FinancialEngine.tryConvert(
+          amount: Money.parse('100', 'GBP'),
+          targetCurrency: 'INR',
+          rates: rates,
+        ),
+        isNull,
+      );
+    });
+  });
+
+  group('Account balances & Net Worth', () {
+    test('credit card tracks liability and available credit separately', () {
+      final now = DateTime.utc(2027, 1, 1);
+      final card = AccountEntity(
+        id: 'cc1',
+        name: 'Visa Platinum',
+        type: AccountType.creditCard,
+        currencyCode: 'INR',
+        openingBalance: Money.parse('5000', 'INR'),
+        creditLimit: Money.parse('50000', 'INR'),
+        createdAt: now,
+        updatedAt: now,
+      );
+      final txs = [
+        TransactionEntity(
+          id: 't1',
+          type: TransactionType.expense,
+          amount: Money.parse('3000', 'INR'),
+          occurredAt: now,
+          sourceAccountId: 'cc1',
+          description: 'Flight',
+          createdAt: now,
+          updatedAt: now,
+        ),
+        TransactionEntity(
+          id: 't2',
+          type: TransactionType.transfer,
+          amount: Money.parse('2000', 'INR'),
+          occurredAt: now,
+          sourceAccountId: 'bank1',
+          destinationAccountId: 'cc1',
+          description: 'Card bill payment',
+          createdAt: now,
+          updatedAt: now,
+        ),
+      ];
+      final res = FinancialEngine.calculateAccountBalance(
+        account: card,
+        allTransactions: txs,
+      );
+      expect(res.liabilityAmount?.toPlainString(), '6000.00');
+      expect(res.availableCredit?.toPlainString(), '44000.00');
+    });
+
+    test(
+      'multi-currency net worth reports missing FX currencies truthfully',
+      () {
+        final now = DateTime.utc(2027, 1, 1);
+        final inrAcct = AccountEntity(
+          id: 'a1',
+          name: 'INR Bank',
+          type: AccountType.bank,
+          currencyCode: 'INR',
+          openingBalance: Money.parse('10000', 'INR'),
+          createdAt: now,
+          updatedAt: now,
+        );
+        final usdAcct = AccountEntity(
+          id: 'a2',
+          name: 'USD Bank',
+          type: AccountType.bank,
+          currencyCode: 'USD',
+          openingBalance: Money.parse('500', 'USD'),
+          createdAt: now,
+          updatedAt: now,
+        );
+        final nw = FinancialEngine.calculateNetWorth(
+          reportingCurrency: 'INR',
+          accountBalances: [
+            FinancialEngine.calculateAccountBalance(
+              account: inrAcct,
+              allTransactions: const [],
+            ),
+            FinancialEngine.calculateAccountBalance(
+              account: usdAcct,
+              allTransactions: const [],
+            ),
+          ],
+          investments: const [],
+          loanPositions: const [],
+          sharedBalancesForScope: const [],
+          rates: const [],
+        );
+        expect(nw.netWorth.toPlainString(), '10000.00');
+        expect(nw.missingRateCurrencies, ['USD']);
+      },
+    );
   });
 
   group('Shared Purchase Allocation Engine', () {
@@ -88,6 +222,22 @@ void main() {
         expect(sum, total.minorUnits);
       },
     );
+
+    test('zero-decimal JPY equal split distributes remainder yen exactly', () {
+      final total = Money.parse('1000', 'JPY');
+      final res = FinancialEngine.allocateSharedItem(
+        itemTotal: total,
+        method: AllocationMethod.equal,
+        participants: const [
+          SharedItemParticipantDraft(personId: 'p1'),
+          SharedItemParticipantDraft(personId: 'p2'),
+          SharedItemParticipantDraft(personId: 'p3'),
+        ],
+      );
+      expect(res[0].allocated.toPlainString(), '334');
+      expect(res[1].allocated.toPlainString(), '333');
+      expect(res[2].allocated.toPlainString(), '333');
+    });
 
     test('custom split validates exact total match', () {
       final total = Money.parse('50.00', 'INR');
@@ -206,10 +356,7 @@ void main() {
         );
         expect(redEmi.minorUnits > BigInt.zero, isTrue);
         expect(flatEmi.minorUnits > redEmi.minorUnits, isTrue);
-        expect(
-          bulletEmi.toPlainString(),
-          '1000.00',
-        ); // 1% monthly interest-only
+        expect(bulletEmi.toPlainString(), '1000.00');
 
         expect(
           FinancialEngine.isRepaymentSplitValid(

@@ -17,6 +17,7 @@ import '../../features/reports/presentation/reports_page.dart';
 import '../../features/settings/presentation/diagnostics_page.dart';
 import '../../features/settings/presentation/notifications_page.dart';
 import '../../features/settings/presentation/settings_page.dart';
+import '../../features/shared_expenses/presentation/settlement_detail_page.dart';
 import '../../features/shared_expenses/presentation/settlement_form_page.dart';
 import '../../features/shared_expenses/presentation/shared_batch_detail_page.dart';
 import '../../features/shared_expenses/presentation/shared_period_detail_page.dart';
@@ -155,6 +156,12 @@ GoRouter createSmartMoneyRouter() {
       ),
       GoRoute(
         parentNavigatorKey: _rootNavigatorKey,
+        path: '/shared/settlements/:id',
+        builder: (_, state) =>
+            SettlementDetailPage(settlementId: state.pathParameters['id']!),
+      ),
+      GoRoute(
+        parentNavigatorKey: _rootNavigatorKey,
         path: '/wealth/investments/:id',
         builder: (_, state) =>
             InvestmentDetailPage(investmentId: state.pathParameters['id']!),
@@ -224,6 +231,9 @@ GoRouter createSmartMoneyRouter() {
         path: '/forms/settlement',
         builder: (_, state) => SettlementFormPage(
           initialPeriodId: state.uri.queryParameters['periodId'],
+          initialFromPersonId: state.uri.queryParameters['from'],
+          initialToPersonId: state.uri.queryParameters['to'],
+          initialAmount: state.uri.queryParameters['amount'],
         ),
       ),
       GoRoute(

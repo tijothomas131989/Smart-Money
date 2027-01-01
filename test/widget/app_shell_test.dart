@@ -51,12 +51,10 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      // Home renders Currency Converter & zero fake data!
       expect(find.text('Smart Money'), findsOneWidget);
       expect(find.text('Currency Converter'), findsOneWidget);
       expect(find.text('UNAVAILABLE'), findsOneWidget);
 
-      // 7-slot bottom navigation destinations exist
       expect(find.text('Home'), findsOneWidget);
       expect(find.text('Accounts'), findsOneWidget);
       expect(find.text('Wealth'), findsOneWidget);
@@ -75,13 +73,63 @@ void main() {
       expect(find.text('Add Loan'), findsOneWidget);
       expect(find.text('Record Loan Repayment'), findsOneWidget);
 
-      // Dismiss sheet & switch to Settings -> all 10 theme families visible
+      // Dismiss sheet and visit every primary tab
       await tester.tapAt(const Offset(20, 20));
       await tester.pumpAndSettle();
+
+      await tester.tap(find.text('Accounts'));
+      await tester.pumpAndSettle();
+      expect(find.text('Shared Expenses & Settlements'), findsOneWidget);
+
+      await tester.tap(find.text('Wealth'));
+      await tester.pumpAndSettle();
+      expect(find.text('Holdings & Charity'), findsOneWidget);
+
+      await tester.tap(find.text('Analysis'));
+      await tester.pumpAndSettle();
+      expect(find.text('Cash Flow'), findsOneWidget);
+
       await tester.tap(find.text('Settings'));
       await tester.pumpAndSettle();
       expect(find.text('Pure Violet'), findsOneWidget);
       expect(find.text('Botanical Citrus'), findsOneWidget);
+      expect(find.text('Date Format'), findsOneWidget);
+      expect(find.text('Privacy & About Smart Money'), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'Narrow 320px screen with 1.3x text scale renders bottom nav with zero overflow',
+    (tester) async {
+      tester.view.physicalSize = const Size(320 * 2, 640 * 2);
+      tester.view.devicePixelRatio = 2.0;
+      addTearDown(tester.view.reset);
+
+      await tester.pumpWidget(
+        MediaQuery(
+          data: const MediaQueryData(
+            size: Size(320, 640),
+            textScaler: TextScaler.linear(1.3),
+          ),
+          child: ProviderScope(
+            overrides: [
+              appLoggerProvider.overrideWithValue(logger),
+              appDatabaseProvider.overrideWithValue(db),
+              smartMoneyRepositoryProvider.overrideWithValue(repo),
+              securityServiceProvider.overrideWithValue(
+                _UnlockedTestSecurity(logger),
+              ),
+              financialSnapshotProvider.overrideWith(
+                () => _PreloadedSnapshotNotifier(snapshot),
+              ),
+            ],
+            child: const SmartMoneyApp(),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('Smart Money'), findsOneWidget);
+      expect(find.byIcon(Icons.add_rounded), findsOneWidget);
     },
   );
 }

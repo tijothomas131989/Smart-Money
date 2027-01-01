@@ -1,13 +1,16 @@
-import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
+import 'package:material_ui/material_ui.dart';
 
 import '../../../app/providers.dart';
 import '../../../app/shell/smart_money_shell.dart';
+import '../../../core/design_system/components/change_history_sheet.dart';
 import '../../../core/design_system/components/compact_components.dart';
 import '../../../core/design_system/theme/smart_money_theme.dart';
 import '../../../core/finance/domain_models.dart';
 import '../../../core/finance/financial_engine.dart';
+import '../../../core/finance/money.dart';
+import '../../../core/finance/repository_contract.dart';
 
 class AccountDetailPage extends ConsumerWidget {
   const AccountDetailPage({super.key, required this.accountId});
@@ -21,7 +24,54 @@ class AccountDetailPage extends ConsumerWidget {
     return GradientScaffoldBody(
       child: Scaffold(
         backgroundColor: Colors.transparent,
-        appBar: const SmartMoneySecondaryAppBar(title: 'Account Details'),
+        appBar: SmartMoneySecondaryAppBar(
+          title: 'Account Details',
+          actions: [
+            if (snapAsync.value != null)
+              Builder(
+                builder: (ctx) {
+                  final acc = snapAsync.value!.accounts
+                      .where((a) => a.id == accountId)
+                      .firstOrNull;
+                  if (acc == null) return const SizedBox.shrink();
+                  return Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      IconButton(
+                        tooltip: 'Change history',
+                        icon: const Icon(
+                          Icons.history_rounded,
+                          color: Colors.white,
+                          size: 20,
+                        ),
+                        onPressed: () => showChangeHistorySheet(
+                          context,
+                          ref,
+                          entityType: 'account',
+                          entityId: acc.id,
+                          title: acc.name,
+                        ),
+                      ),
+                      IconButton(
+                        tooltip: 'Edit account',
+                        icon: const Icon(
+                          Icons.edit_outlined,
+                          color: Colors.white,
+                          size: 20,
+                        ),
+                        onPressed: () => _openEditAccountSheet(
+                          context,
+                          ref,
+                          snapAsync.value!,
+                          acc,
+                        ),
+                      ),
+                    ],
+                  );
+                },
+              ),
+          ],
+        ),
         body: snapAsync.when(
           loading: () => const Center(child: CircularProgressIndicator()),
           error: (e, _) => Center(child: CompactErrorState(message: '$e')),
@@ -94,6 +144,16 @@ class AccountDetailPage extends ConsumerWidget {
                           color: tokens.textSecondary,
                         ),
                       ),
+                      if (acc.notes != null) ...[
+                        const SizedBox(height: 3),
+                        Text(
+                          acc.notes!,
+                          style: TextStyle(
+                            fontSize: 10.5,
+                            color: tokens.textSecondary,
+                          ),
+                        ),
+                      ],
                       const SizedBox(height: 10),
                       Row(
                         children: [
@@ -252,5 +312,231 @@ class AccountDetailPage extends ConsumerWidget {
         ),
       ),
     );
+  }
+
+  Future<void> _openEditAccountSheet(
+    BuildContext context,
+    WidgetRef ref,
+    FinancialSnapshot snap,
+    AccountEntity acc,
+  ) async {
+    final nameCtrl = TextEditingController(text: acc.name);
+    final instCtrl = TextEditingController(text: acc.institution ?? '');
+    final openingCtrl = TextEditingController(
+      text: acc.openingBalance.toPlainString(),
+    );
+    final limitCtrl = TextEditingController(
+      text: acc.creditLimit?.toPlainString() ?? '',
+    );
+    final notesCtrl = TextEditingController(text: acc.notes ?? '');
+    var type = acc.type;
+    String? householdId = acc.householdId;
+    final owners = {...acc.ownerPersonIds};
+    String? error;
+    var saving = false;
+
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setState) => Padding(
+          padding: EdgeInsets.fromLTRB(
+            14,
+            0,
+            14,
+            MediaQuery.viewInsetsOf(ctx).bottom + 14,
+          ),
+          child: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  'Edit Account (${acc.currencyCode})',
+                  style: const TextStyle(
+                    fontSize: 16,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+                const SizedBox(height: 10),
+                TextField(
+                  controller: nameCtrl,
+                  decoration: InputDecoration(
+                    labelText: 'Account name *',
+                    errorText: error,
+                  ),
+                ),
+                const SizedBox(height: 8),
+                DropdownButtonFormField<AccountType>(
+                  initialValue: type,
+                  isExpanded: true,
+                  decoration: const InputDecoration(labelText: 'Account type'),
+                  items: AccountType.values
+                      .map(
+                        (t) => DropdownMenuItem(value: t, child: Text(t.label)),
+                      )
+                      .toList(),
+                  onChanged: (v) => setState(() => type = v ?? type),
+                ),
+                const SizedBox(height: 8),
+                TextField(
+                  controller: instCtrl,
+                  decoration: const InputDecoration(
+                    labelText: 'Institution / platform (optional)',
+                  ),
+                ),
+                const SizedBox(height: 8),
+                Row(
+                  children: [
+                    Expanded(
+                      child: TextField(
+                        controller: openingCtrl,
+                        keyboardType: const TextInputType.numberWithOptions(
+                          decimal: true,
+                          signed: true,
+                        ),
+                        decoration: InputDecoration(
+                          labelText: type == AccountType.creditCard
+                              ? 'Opening debt owed'
+                              : 'Opening balance',
+                        ),
+                      ),
+                    ),
+                    if (type == AccountType.creditCard) ...[
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: TextField(
+                          controller: limitCtrl,
+                          keyboardType: const TextInputType.numberWithOptions(
+                            decimal: true,
+                          ),
+                          decoration: const InputDecoration(
+                            labelText: 'Credit limit',
+                          ),
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
+                if (snap.people.isNotEmpty) ...[
+                  const SizedBox(height: 8),
+                  const Text(
+                    'Owner(s)',
+                    style: TextStyle(
+                      fontSize: 11.5,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                  const SizedBox(height: 4),
+                  Wrap(
+                    spacing: 6,
+                    children: [
+                      for (final p in snap.people)
+                        FilterChip(
+                          label: Text(p.name),
+                          selected: owners.contains(p.id),
+                          onSelected: (sel) => setState(() {
+                            if (sel) {
+                              owners.add(p.id);
+                            } else {
+                              owners.remove(p.id);
+                            }
+                          }),
+                        ),
+                    ],
+                  ),
+                ],
+                if (snap.households.isNotEmpty) ...[
+                  const SizedBox(height: 8),
+                  DropdownButtonFormField<String?>(
+                    initialValue: householdId,
+                    decoration: const InputDecoration(
+                      labelText: 'Household link (optional)',
+                    ),
+                    items: [
+                      const DropdownMenuItem(
+                        value: null,
+                        child: Text('None (personal)'),
+                      ),
+                      for (final h in snap.households)
+                        DropdownMenuItem(value: h.id, child: Text(h.name)),
+                    ],
+                    onChanged: (v) => setState(() => householdId = v),
+                  ),
+                ],
+                const SizedBox(height: 8),
+                TextField(
+                  controller: notesCtrl,
+                  decoration: const InputDecoration(labelText: 'Notes'),
+                ),
+                const SizedBox(height: 12),
+                SizedBox(
+                  width: double.infinity,
+                  child: FilledButton(
+                    onPressed: saving
+                        ? null
+                        : () async {
+                            final opening = Money.tryParse(
+                              openingCtrl.text,
+                              acc.currencyCode,
+                            );
+                            if (opening == null) {
+                              setState(
+                                () => error = 'Enter a valid opening amount.',
+                              );
+                              return;
+                            }
+                            final limit = limitCtrl.text.trim().isEmpty
+                                ? null
+                                : Money.tryParse(
+                                    limitCtrl.text,
+                                    acc.currencyCode,
+                                  );
+                            setState(() {
+                              saving = true;
+                              error = null;
+                            });
+                            final res = await ref
+                                .read(smartMoneyRepositoryProvider)
+                                .saveAccount(
+                                  id: acc.id,
+                                  name: nameCtrl.text,
+                                  type: type,
+                                  institution: instCtrl.text,
+                                  currencyCode: acc.currencyCode,
+                                  openingBalance: opening,
+                                  creditLimit: limit,
+                                  householdId: householdId,
+                                  ownerPersonIds: owners.toList(),
+                                  notes: notesCtrl.text,
+                                );
+                            if (!ctx.mounted) return;
+                            res.fold(
+                              onSuccess: (_) async {
+                                await ref
+                                    .read(financialSnapshotProvider.notifier)
+                                    .refresh();
+                                if (ctx.mounted) Navigator.pop(ctx);
+                              },
+                              onFailure: (f) => setState(() {
+                                saving = false;
+                                error = f.message;
+                              }),
+                            );
+                          },
+                    child: Text(saving ? 'Saving...' : 'Save Changes'),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+    nameCtrl.dispose();
+    instCtrl.dispose();
+    openingCtrl.dispose();
+    limitCtrl.dispose();
+    notesCtrl.dispose();
   }
 }

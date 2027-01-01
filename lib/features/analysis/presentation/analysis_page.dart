@@ -1,7 +1,7 @@
 import 'package:fl_chart/fl_chart.dart';
-import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:intl/intl.dart';
+import 'package:material_ui/material_ui.dart';
 
 import '../../../app/providers.dart';
 import '../../../core/design_system/components/compact_components.dart';
@@ -9,6 +9,7 @@ import '../../../core/design_system/theme/smart_money_theme.dart';
 import '../../../core/finance/domain_models.dart';
 import '../../../core/finance/financial_engine.dart';
 import '../../../core/finance/money.dart';
+import '../../../core/finance/scaled_decimal.dart';
 
 enum _AnalysisSection {
   overview('Overview'),
@@ -52,15 +53,26 @@ class _AnalysisPageState extends ConsumerState<AnalysisPage> {
         final start = _daysBack == 0
             ? null
             : now.subtract(Duration(days: _daysBack));
-        final scopedTx = ref
-            .watch(filteredTransactionsProvider)
+        final prevStart = _daysBack == 0
+            ? null
+            : now.subtract(Duration(days: _daysBack * 2));
+        final allScopedTx = ref.watch(filteredTransactionsProvider);
+        final scopedTx = allScopedTx
             .where((t) => start == null || !t.occurredAt.isBefore(start))
             .toList();
+        final priorPeriodTx = (start == null || prevStart == null)
+            ? const <TransactionEntity>[]
+            : allScopedTx
+                  .where(
+                    (t) =>
+                        !t.occurredAt.isBefore(prevStart) &&
+                        t.occurredAt.isBefore(start),
+                  )
+                  .toList();
 
         return ListView(
           padding: const EdgeInsets.fromLTRB(10, 8, 10, 20),
           children: [
-            // Consistent Scope / Period / Currency disclosure header
             Row(
               children: [
                 Expanded(
@@ -93,7 +105,6 @@ class _AnalysisPageState extends ConsumerState<AnalysisPage> {
               ],
             ),
             const SizedBox(height: 6),
-            // 10-section selector bar
             SingleChildScrollView(
               scrollDirection: Axis.horizontal,
               child: Row(
@@ -113,8 +124,8 @@ class _AnalysisPageState extends ConsumerState<AnalysisPage> {
             const SizedBox(height: 8),
             switch (_section) {
               _AnalysisSection.overview => _buildOverview(
-                context,
                 scopedTx,
+                priorPeriodTx,
                 reporting,
                 tokens,
               ),
@@ -126,6 +137,7 @@ class _AnalysisPageState extends ConsumerState<AnalysisPage> {
               _AnalysisSection.spending => _buildSpending(
                 snap.categories,
                 scopedTx,
+                priorPeriodTx,
                 reporting,
                 tokens,
               ),
@@ -140,10 +152,7 @@ class _AnalysisPageState extends ConsumerState<AnalysisPage> {
                 snap.people,
                 tokens,
               ),
-              _AnalysisSection.investments => _buildInvestments(
-                reporting,
-                tokens,
-              ),
+              _AnalysisSection.investments => _buildInvestments(tokens),
               _AnalysisSection.loans => _buildLoans(tokens),
               _AnalysisSection.people => _buildPeople(
                 snap.people,
@@ -153,6 +162,7 @@ class _AnalysisPageState extends ConsumerState<AnalysisPage> {
               ),
               _AnalysisSection.currency => _buildCurrencyExposure(
                 snap.exchangeRates,
+                reporting,
                 tokens,
               ),
             },
@@ -163,8 +173,8 @@ class _AnalysisPageState extends ConsumerState<AnalysisPage> {
   }
 
   Widget _buildOverview(
-    BuildContext context,
     List<TransactionEntity> txs,
+    List<TransactionEntity> priorTx,
     String reporting,
     SmartMoneyTokens tokens,
   ) {
@@ -172,6 +182,12 @@ class _AnalysisPageState extends ConsumerState<AnalysisPage> {
       currencyCode: reporting,
       transactions: txs,
     );
+    final priorCf = _daysBack == 0
+        ? null
+        : FinancialEngine.calculateCashFlow(
+            currencyCode: reporting,
+            transactions: priorTx,
+          );
     final nw = ref.watch(netWorthSummaryProvider);
     return Column(
       children: [
@@ -181,6 +197,9 @@ class _AnalysisPageState extends ConsumerState<AnalysisPage> {
               child: SummaryMetricTile(
                 label: 'Income',
                 value: cf.income.format(),
+                subValue: priorCf != null
+                    ? 'Prior: ${priorCf.income.format()}'
+                    : null,
                 valueColor: tokens.income,
               ),
             ),
@@ -189,6 +208,9 @@ class _AnalysisPageState extends ConsumerState<AnalysisPage> {
               child: SummaryMetricTile(
                 label: 'Expense',
                 value: cf.expense.format(),
+                subValue: priorCf != null
+                    ? 'Prior: ${priorCf.expense.format()}'
+                    : null,
                 valueColor: tokens.expense,
               ),
             ),
@@ -409,17 +431,24 @@ class _AnalysisPageState extends ConsumerState<AnalysisPage> {
   Widget _buildSpending(
     List<CategoryEntity> categories,
     List<TransactionEntity> txs,
+    List<TransactionEntity> priorTx,
     String reporting,
     SmartMoneyTokens tokens,
   ) {
     final catById = {for (final c in categories) c.id: c.name};
     final totals = <String, BigInt>{};
+    final priorTotals = <String, BigInt>{};
     var grandTotal = BigInt.zero;
     for (final tx in txs) {
       if (!tx.countsAsExpense || tx.amount.currencyCode != reporting) continue;
       final k = tx.categoryId ?? '_uncat';
       totals[k] = (totals[k] ?? BigInt.zero) + tx.amount.minorUnits;
       grandTotal += tx.amount.minorUnits;
+    }
+    for (final tx in priorTx) {
+      if (!tx.countsAsExpense || tx.amount.currencyCode != reporting) continue;
+      final k = tx.categoryId ?? '_uncat';
+      priorTotals[k] = (priorTotals[k] ?? BigInt.zero) + tx.amount.minorUnits;
     }
     if (totals.isEmpty) {
       return CompactEmptyState(
@@ -466,32 +495,48 @@ class _AnalysisPageState extends ConsumerState<AnalysisPage> {
           child: Column(
             children: [
               for (var i = 0; i < sorted.length; i++)
-                ListTile(
-                  dense: true,
-                  leading: Container(
-                    width: 10,
-                    height: 10,
-                    decoration: BoxDecoration(
-                      color:
-                          tokens.chartPalette[i % tokens.chartPalette.length],
-                      shape: BoxShape.circle,
+                () {
+                  final e = sorted[i];
+                  final prev = priorTotals[e.key] ?? BigInt.zero;
+                  final delta = e.value - prev;
+                  return ListTile(
+                    dense: true,
+                    leading: Container(
+                      width: 10,
+                      height: 10,
+                      decoration: BoxDecoration(
+                        color:
+                            tokens.chartPalette[i % tokens.chartPalette.length],
+                        shape: BoxShape.circle,
+                      ),
                     ),
-                  ),
-                  title: Text(
-                    catById[sorted[i].key] ?? 'Uncategorized',
-                    style: const TextStyle(
-                      fontSize: 12.5,
-                      fontWeight: FontWeight.w600,
+                    title: Text(
+                      catById[e.key] ?? 'Uncategorized',
+                      style: const TextStyle(
+                        fontSize: 12.5,
+                        fontWeight: FontWeight.w600,
+                      ),
                     ),
-                  ),
-                  trailing: Text(
-                    Money.fromMinor(sorted[i].value, reporting).format(),
-                    style: const TextStyle(
-                      fontSize: 12.5,
-                      fontWeight: FontWeight.w700,
+                    subtitle: _daysBack == 0
+                        ? null
+                        : Text(
+                            'Prior: ${Money.fromMinor(prev, reporting).format()} • Δ ${Money.fromMinor(delta, reporting).format(showSign: true)}',
+                            style: TextStyle(
+                              fontSize: 10,
+                              color: delta > BigInt.zero
+                                  ? tokens.expense
+                                  : tokens.income,
+                            ),
+                          ),
+                    trailing: Text(
+                      Money.fromMinor(e.value, reporting).format(),
+                      style: const TextStyle(
+                        fontSize: 12.5,
+                        fontWeight: FontWeight.w700,
+                      ),
                     ),
-                  ),
-                ),
+                  );
+                }(),
             ],
           ),
         ),
@@ -551,14 +596,17 @@ class _AnalysisPageState extends ConsumerState<AnalysisPage> {
     String reporting,
     SmartMoneyTokens tokens,
   ) {
-    final stats = <String, ({int count, BigInt total})>{};
+    final stats = <String, ({int count, ScaledDecimal qty, BigInt total})>{};
     for (final tx in txs) {
       if (tx.isReversed || tx.amount.currencyCode != reporting) continue;
       for (final it in tx.items) {
         final key = it.name.trim();
-        final prev = stats[key] ?? (count: 0, total: BigInt.zero);
+        final prev =
+            stats[key] ??
+            (count: 0, qty: ScaledDecimal.zero, total: BigInt.zero);
         stats[key] = (
           count: prev.count + 1,
+          qty: prev.qty + it.quantity,
           total: prev.total + it.total.minorUnits,
         );
       }
@@ -572,33 +620,47 @@ class _AnalysisPageState extends ConsumerState<AnalysisPage> {
     }
     final list = stats.entries.toList()
       ..sort((a, b) => b.value.total.compareTo(a.value.total));
+    final prec = CurrencyCatalog.precisionOf(reporting);
     return CompactPanel(
       padding: EdgeInsets.zero,
       child: Column(
         children: [
           for (final e in list)
-            ListTile(
-              dense: true,
-              title: Text(
-                e.key,
-                style: const TextStyle(
-                  fontSize: 12.5,
-                  fontWeight: FontWeight.w600,
+            () {
+              final avgUnit = e.value.qty.isZero
+                  ? null
+                  : Money.fromMinor(
+                      (Money.fromMinor(
+                                e.value.total,
+                                reporting,
+                              ).toScaledDecimal() /
+                              e.value.qty)
+                          .toMinorUnits(prec),
+                      reporting,
+                    );
+              return ListTile(
+                dense: true,
+                title: Text(
+                  e.key,
+                  style: const TextStyle(
+                    fontSize: 12.5,
+                    fontWeight: FontWeight.w600,
+                  ),
                 ),
-              ),
-              subtitle: Text(
-                'Purchased ${e.value.count} time(s)',
-                style: const TextStyle(fontSize: 10.5),
-              ),
-              trailing: Text(
-                Money.fromMinor(e.value.total, reporting).format(),
-                style: TextStyle(
-                  fontSize: 12.5,
-                  fontWeight: FontWeight.w700,
-                  color: tokens.expense,
+                subtitle: Text(
+                  '${e.value.count} purchase(s) • Qty ${e.value.qty.toCompactString()}${avgUnit != null ? ' • Avg ${avgUnit.format()}/unit' : ''}',
+                  style: const TextStyle(fontSize: 10.5),
                 ),
-              ),
-            ),
+                trailing: Text(
+                  Money.fromMinor(e.value.total, reporting).format(),
+                  style: TextStyle(
+                    fontSize: 12.5,
+                    fontWeight: FontWeight.w700,
+                    color: tokens.expense,
+                  ),
+                ),
+              );
+            }(),
         ],
       ),
     );
@@ -663,7 +725,7 @@ class _AnalysisPageState extends ConsumerState<AnalysisPage> {
     );
   }
 
-  Widget _buildInvestments(String reporting, SmartMoneyTokens tokens) {
+  Widget _buildInvestments(SmartMoneyTokens tokens) {
     final perfs = ref.watch(investmentPerformancesProvider);
     if (perfs.isEmpty) {
       return const CompactEmptyState(
@@ -795,7 +857,7 @@ class _AnalysisPageState extends ConsumerState<AnalysisPage> {
       padding: EdgeInsets.zero,
       child: Column(
         children: [
-          for (final p in people) ...[
+          for (final p in people)
             Builder(
               builder: (ctx) {
                 final cf = FinancialEngine.calculateCashFlow(
@@ -835,7 +897,6 @@ class _AnalysisPageState extends ConsumerState<AnalysisPage> {
                 );
               },
             ),
-          ],
         ],
       ),
     );
@@ -843,6 +904,7 @@ class _AnalysisPageState extends ConsumerState<AnalysisPage> {
 
   Widget _buildCurrencyExposure(
     List<ExchangeRateRecord> rates,
+    String reporting,
     SmartMoneyTokens tokens,
   ) {
     final balances = ref.watch(accountBalancesProvider);
@@ -864,29 +926,58 @@ class _AnalysisPageState extends ConsumerState<AnalysisPage> {
             'Add active asset accounts to inspect multi-currency exposure.',
       );
     }
+    final now = DateTime.now().toUtc();
     return CompactPanel(
       padding: EdgeInsets.zero,
       child: Column(
         children: [
           for (final e in byCurr.entries)
-            ListTile(
-              dense: true,
-              leading: CurrencyBadge(code: e.key),
-              title: Text(
-                CurrencyCatalog.lookup(e.key).name,
-                style: const TextStyle(
-                  fontSize: 12.5,
-                  fontWeight: FontWeight.w600,
+            () {
+              final native = Money.fromMinor(e.value, e.key);
+              final conv = FinancialEngine.tryConvert(
+                amount: native,
+                targetCurrency: reporting,
+                rates: rates,
+              );
+              final freshness = conv == null
+                  ? RateFreshness.unavailable
+                  : (e.key == reporting
+                        ? RateFreshness.live
+                        : conv.rate.freshnessAt(now));
+              return ListTile(
+                dense: true,
+                leading: CurrencyBadge(code: e.key),
+                title: Text(
+                  CurrencyCatalog.lookup(e.key).name,
+                  style: const TextStyle(
+                    fontSize: 12.5,
+                    fontWeight: FontWeight.w600,
+                  ),
                 ),
-              ),
-              trailing: Text(
-                Money.fromMinor(e.value, e.key).format(),
-                style: const TextStyle(
-                  fontSize: 12.5,
-                  fontWeight: FontWeight.w700,
+                subtitle: Text(
+                  conv == null
+                      ? 'No FX rate to convert to $reporting'
+                      : (e.key == reporting
+                            ? 'Base reporting currency'
+                            : '≈ ${conv.converted.format()} (${conv.rate.provider})'),
+                  style: TextStyle(fontSize: 10, color: tokens.textSecondary),
                 ),
-              ),
-            ),
+                trailing: Column(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  crossAxisAlignment: CrossAxisAlignment.end,
+                  children: [
+                    Text(
+                      native.format(),
+                      style: const TextStyle(
+                        fontSize: 12.5,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                    StatusBadge.fromFreshness(context, freshness),
+                  ],
+                ),
+              );
+            }(),
         ],
       ),
     );
