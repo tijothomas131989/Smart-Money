@@ -212,6 +212,7 @@ class _BackupPageState extends ConsumerState<BackupPage> {
   @override
   Widget build(BuildContext context) {
     final tokens = SmartMoneyTokens.of(context);
+    final dateFmt = ref.watch(dateFormatProvider);
     return GradientScaffoldBody(
       child: Scaffold(
         backgroundColor: Colors.transparent,
@@ -354,7 +355,7 @@ class _BackupPageState extends ConsumerState<BackupPage> {
                         ),
                       ),
                       subtitle: Text(
-                        '${DateFormat('dd MMM yyyy, HH:mm').format(r.createdAt.toLocal())}${r.errorMessage != null ? ' • ${r.errorMessage}' : ''}',
+                        '${DateFormat('$dateFmt, HH:mm').format(r.createdAt.toLocal())}${r.errorMessage != null ? ' • ${r.errorMessage}' : ''}',
                         style: const TextStyle(fontSize: 10),
                       ),
                       trailing: StatusBadge(

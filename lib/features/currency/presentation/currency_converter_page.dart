@@ -82,44 +82,67 @@ class _CurrencyConverterPageState extends ConsumerState<CurrencyConverterPage> {
               children: [
                 CompactPanel(
                   useSelectedGradient: true,
-                  child: Row(
-                    children: [
-                      Expanded(
-                        flex: 2,
-                        child: TextField(
-                          controller: _amountCtrl,
-                          keyboardType: const TextInputType.numberWithOptions(
-                            decimal: true,
-                          ),
-                          decoration: InputDecoration(
-                            labelText: 'Base amount ($_base)',
-                          ),
-                          onChanged: (_) => setState(() {}),
+                  child: LayoutBuilder(
+                    builder: (context, constraints) {
+                      final amountField = TextField(
+                        controller: _amountCtrl,
+                        keyboardType: const TextInputType.numberWithOptions(
+                          decimal: true,
                         ),
-                      ),
-                      const SizedBox(width: 8),
-                      Expanded(
-                        child: DropdownButtonFormField<String>(
-                          initialValue: _base,
-                          decoration: const InputDecoration(labelText: 'Base'),
-                          items: snap.currencies
-                              .map(
-                                (c) => DropdownMenuItem(
-                                  value: c.code,
-                                  child: Text(c.code),
+                        decoration: InputDecoration(
+                          labelText: 'Base amount ($_base)',
+                        ),
+                        onChanged: (_) => setState(() {}),
+                      );
+                      final baseField = DropdownButtonFormField<String>(
+                        initialValue: _base,
+                        isExpanded: true,
+                        decoration: const InputDecoration(labelText: 'Base'),
+                        items: snap.currencies
+                            .map(
+                              (c) => DropdownMenuItem(
+                                value: c.code,
+                                child: Text(
+                                  c.code,
+                                  overflow: TextOverflow.ellipsis,
                                 ),
-                              )
-                              .toList(),
-                          onChanged: (v) => setState(() => _base = v ?? _base),
-                        ),
-                      ),
-                      const SizedBox(width: 6),
-                      FilledButton.icon(
+                              ),
+                            )
+                            .toList(),
+                        onChanged: (v) => setState(() => _base = v ?? _base),
+                      );
+                      final fetchButton = FilledButton.icon(
                         onPressed: _loading ? null : () => _fetch(_base!),
                         icon: const Icon(Icons.sync, size: 16),
                         label: Text(_loading ? '...' : 'Fetch'),
-                      ),
-                    ],
+                      );
+
+                      if (constraints.maxWidth < 460) {
+                        return Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            amountField,
+                            const SizedBox(height: 8),
+                            Row(
+                              children: [
+                                Expanded(child: baseField),
+                                const SizedBox(width: 8),
+                                fetchButton,
+                              ],
+                            ),
+                          ],
+                        );
+                      }
+                      return Row(
+                        children: [
+                          Expanded(flex: 2, child: amountField),
+                          const SizedBox(width: 8),
+                          Expanded(child: baseField),
+                          const SizedBox(width: 8),
+                          fetchButton,
+                        ],
+                      );
+                    },
                   ),
                 ),
                 if (_error != null) ...[

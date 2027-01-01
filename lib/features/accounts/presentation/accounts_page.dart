@@ -42,6 +42,7 @@ class _AccountsPageState extends ConsumerState<AccountsPage> {
         final balances = ref.watch(accountBalancesProvider);
         final sharedMap = ref.watch(sharedBalancesByPeriodProvider);
         final reporting = ref.watch(reportingCurrencyProvider);
+        final dateFmt = ref.watch(dateFormatProvider);
         final personById = {for (final p in snap.people) p.id: p};
 
         final filtered = balances.where((b) {
@@ -437,7 +438,7 @@ class _AccountsPageState extends ConsumerState<AccountsPage> {
                           ],
                         ),
                         subtitle: Text(
-                          '${DateFormat('dd MMM').format(p.startDate.toLocal())} – ${DateFormat('dd MMM yyyy').format(p.endDate.toLocal())} • ${pBatches.length} batch(es)',
+                          '${DateFormat(dateFmt).format(p.startDate.toLocal())} – ${DateFormat(dateFmt).format(p.endDate.toLocal())} • ${pBatches.length} batch(es)',
                           style: TextStyle(
                             fontSize: 10.5,
                             color: tokens.textSecondary,

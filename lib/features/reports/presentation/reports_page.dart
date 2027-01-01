@@ -199,6 +199,20 @@ class _ReportsPageState extends ConsumerState<ReportsPage> {
                                     ),
                                   ),
                                   IconButton(
+                                    tooltip: 'Export CSV',
+                                    icon: const Icon(
+                                      Icons.table_view_outlined,
+                                      size: 18,
+                                    ),
+                                    onPressed: () => _exportCsvReport(
+                                      context,
+                                      rt,
+                                      snap,
+                                      reporting,
+                                      scope,
+                                    ),
+                                  ),
+                                  IconButton(
                                     tooltip: 'Share PDF',
                                     icon: const Icon(
                                       Icons.share_outlined,
@@ -223,6 +237,149 @@ class _ReportsPageState extends ConsumerState<ReportsPage> {
             );
           },
         ),
+      ),
+    );
+  }
+
+  Future<void> _exportCsvReport(
+    BuildContext context,
+    ReportType type,
+    FinancialSnapshot snap,
+    String reporting,
+    AppScope scope,
+  ) async {
+    String esc(String v) => '"${v.replaceAll('"', '""')}"';
+    final buf = StringBuffer();
+    final start = DateTime.utc(
+      _range.start.year,
+      _range.start.month,
+      _range.start.day,
+    );
+    final end = DateTime.utc(
+      _range.end.year,
+      _range.end.month,
+      _range.end.day,
+      23,
+      59,
+      59,
+    );
+    final scopedTx = snap.transactions.where((t) {
+      if (t.occurredAt.isBefore(start) || t.occurredAt.isAfter(end)) {
+        return false;
+      }
+      if (scope.type == ScopeType.person && scope.id != null) {
+        return t.personId == scope.id;
+      }
+      if (scope.type == ScopeType.household && scope.id != null) {
+        return t.householdId == scope.id;
+      }
+      return true;
+    }).toList();
+    final personById = {for (final p in snap.people) p.id: p.name};
+    final catById = {for (final c in snap.categories) c.id: c.name};
+
+    switch (type) {
+      case ReportType.sharedExpense:
+        buf.writeln('Period,Currency,Person,Share,Paid,Owes,Due,Status');
+        for (final p in snap.periods) {
+          final rows = FinancialEngine.calculatePeriodBalances(
+            period: p,
+            batches: snap.batches,
+            settlements: snap.settlements,
+          );
+          for (final r in rows) {
+            buf.writeln(
+              [
+                esc(p.name),
+                p.currencyCode,
+                esc(personById[r.personId] ?? 'Person'),
+                r.allocatedShare.toPlainString(),
+                r.paidAsMerchant.toPlainString(),
+                r.outstandingOwed.toPlainString(),
+                r.dueToReceive.toPlainString(),
+                r.status.label,
+              ].join(','),
+            );
+          }
+        }
+        break;
+      case ReportType.investmentReport:
+        buf.writeln('Name,Group,Currency,Invested,CurrentValue,ROI%,Source');
+        for (final inv in snap.investments) {
+          final perf = FinancialEngine.calculateInvestmentPerformance(inv);
+          buf.writeln(
+            [
+              esc(inv.name),
+              esc(inv.groupType.label),
+              inv.currencyCode,
+              perf.invested.toPlainString(),
+              perf.currentValue?.toPlainString() ?? '',
+              perf.roiPercent?.toFixed(2) ?? '',
+              esc(perf.valuationSource?.label ?? 'None'),
+            ].join(','),
+          );
+        }
+        break;
+      case ReportType.loanReport:
+        buf.writeln(
+          'Loan,Type,Currency,Principal,PrincipalPaid,InterestPaid,Outstanding,Status',
+        );
+        for (final l in snap.loans) {
+          final lp = FinancialEngine.calculateLoanPosition(l);
+          buf.writeln(
+            [
+              esc(l.name),
+              esc(l.loanType.label),
+              l.currencyCode,
+              l.principal.toPlainString(),
+              lp.principalPaid.toPlainString(),
+              lp.interestPaid.toPlainString(),
+              lp.totalOutstanding.toPlainString(),
+              l.status.label,
+            ].join(','),
+          );
+        }
+        break;
+      case ReportType.categoryReport:
+        buf.writeln('Category,Total,Currency');
+        final map = <String, BigInt>{};
+        for (final tx in scopedTx.where(
+          (t) => t.countsAsExpense && t.amount.currencyCode == reporting,
+        )) {
+          final k = catById[tx.categoryId] ?? 'Uncategorized';
+          map[k] = (map[k] ?? BigInt.zero) + tx.amount.minorUnits;
+        }
+        for (final e in map.entries) {
+          buf.writeln(
+            [
+              esc(e.key),
+              Money.fromMinor(e.value, reporting).toPlainString(),
+              reporting,
+            ].join(','),
+          );
+        }
+        break;
+      default:
+        buf.writeln('Date,Type,Amount,Currency,Category,Description,Reversed');
+        for (final tx in scopedTx) {
+          buf.writeln(
+            [
+              tx.occurredAt.toIso8601String(),
+              tx.type.dbValue,
+              tx.amount.toPlainString(),
+              tx.amount.currencyCode,
+              esc(catById[tx.categoryId] ?? ''),
+              esc(tx.description),
+              tx.isReversed ? 'yes' : 'no',
+            ].join(','),
+          );
+        }
+    }
+
+    await SharePlus.instance.share(
+      ShareParams(
+        text: buf.toString(),
+        subject: 'Smart Money — ${type.title} (CSV)',
       ),
     );
   }
@@ -311,6 +468,7 @@ class _ReportsPageState extends ConsumerState<ReportsPage> {
     final doc = pw.Document();
     final reportId = const Uuid().v4().substring(0, 8).toUpperCase();
     final now = DateTime.now();
+    final dateFmt = ref.read(dateFormatProvider);
     final start = DateTime.utc(
       _range.start.year,
       _range.start.month,
@@ -671,7 +829,7 @@ class _ReportsPageState extends ConsumerState<ReportsPage> {
             [
               for (final tx in scopedTx.take(100))
                 [
-                  DateFormat('dd MMM yyyy').format(tx.occurredAt.toLocal()),
+                  DateFormat(dateFmt).format(tx.occurredAt.toLocal()),
                   tx.type.dbValue.toUpperCase(),
                   tx.description,
                   '${tx.amount.currencyCode} ${tx.amount.toPlainString()}',
@@ -776,7 +934,7 @@ class _ReportsPageState extends ConsumerState<ReportsPage> {
             [
               for (final tx in scopedTx.take(250))
                 [
-                  DateFormat('dd MMM yyyy').format(tx.occurredAt.toLocal()),
+                  DateFormat(dateFmt).format(tx.occurredAt.toLocal()),
                   tx.type.dbValue.toUpperCase(),
                   tx.description,
                   catById[tx.categoryId] ?? '-',
@@ -825,7 +983,7 @@ class _ReportsPageState extends ConsumerState<ReportsPage> {
           ),
           pw.SizedBox(height: 5),
           pw.Text(
-            'Scope: ${scope.label} | Period: ${DateFormat('dd MMM yyyy').format(_range.start)} to ${DateFormat('dd MMM yyyy').format(_range.end)}',
+            'Scope: ${scope.label} | Period: ${DateFormat(dateFmt).format(_range.start)} to ${DateFormat(dateFmt).format(_range.end)}',
             style: const pw.TextStyle(fontSize: 9.5),
           ),
           pw.Divider(),

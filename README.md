@@ -23,6 +23,7 @@ Built with **Flutter 3.50.0 / Dart 3.14.0**, **Clean Architecture**, **Riverpod*
 - [Feature Acceptance Matrix](docs/FEATURE_ACCEPTANCE_MATRIX.md)
 - [ERD & Data Dictionary](docs/ERD_AND_DATA_DICTIONARY.md)
 - [Google Play Store Release Guide](docs/PLAY_STORE_RELEASE.md)
+- [Release Readiness Report](docs/RELEASE_READINESS_REPORT.md)
 - [Privacy Policy](docs/PRIVACY_POLICY.md)
 
 ## Verification Commands

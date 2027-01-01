@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:smart_money/core/database/app_database.dart';
@@ -349,5 +350,86 @@ void main() {
     expect(restored.accounts.length, 2);
     expect(restored.batches.length, 1);
     expect(restored.loans.first.status, LoanStatus.active);
+  });
+
+  test('persistent file DB survives close/reopen and batch reversal rolls back linked payer expense', () async {
+    final tmpDir = await Directory.systemTemp.createTemp('sm_db_test_');
+    addTearDown(() async {
+      if (tmpDir.existsSync()) tmpDir.deleteSync(recursive: true);
+    });
+    final filePath = '${tmpDir.path}/persist.db';
+
+    final db1 = await AppDatabase.openForTesting(filePath: filePath);
+    final repo1 = SqliteSmartMoneyRepository(appDb: db1, logger: AppLogger());
+    final person = (await repo1.savePerson(
+      name: 'Maya',
+      isSelf: true,
+    )).valueOrNull!;
+    final acct = (await repo1.saveAccount(
+      name: 'Savings',
+      type: AccountType.bank,
+      currencyCode: 'INR',
+      openingBalance: Money.parse('5000', 'INR'),
+      ownerPersonIds: [person.id],
+    )).valueOrNull!;
+    final period = (await repo1.saveSharedPeriod(
+      name: 'Mar 2027',
+      currencyCode: 'INR',
+      startDate: DateTime.utc(2027, 3, 1),
+      endDate: DateTime.utc(2027, 3, 31),
+    )).valueOrNull!;
+    final batch = (await repo1.createSharedPurchaseBatch(
+      periodId: period.id,
+      payerPersonId: person.id,
+      paymentAccountId: acct.id,
+      currencyCode: 'INR',
+      occurredAt: DateTime.utc(2027, 3, 2),
+      description: 'Dinner Split',
+      items: [
+        SharedItemDraft(
+          name: 'Dinner',
+          quantity: ScaledDecimal.fromInt(1),
+          unitPrice: Money.parse('1000', 'INR'),
+          total: Money.parse('1000', 'INR'),
+          allocationMethod: AllocationMethod.equal,
+          participants: [SharedItemParticipantDraft(personId: person.id)],
+        ),
+      ],
+    )).valueOrNull!;
+    await db1.close();
+
+    // Reopen from disk -> data must survive identically!
+    final db2 = await AppDatabase.openForTesting(filePath: filePath);
+    final repo2 = SqliteSmartMoneyRepository(appDb: db2, logger: AppLogger());
+    final snap2 = (await repo2.loadSnapshot()).valueOrNull!;
+    expect(snap2.accounts.length, 1);
+    expect(snap2.batches.length, 1);
+    expect(
+      FinancialEngine.calculateAccountBalance(
+        account: snap2.accounts.first,
+        allTransactions: snap2.transactions,
+      ).currentBalance.toPlainString(),
+      '4000.00',
+    );
+
+    // Reverse batch -> linked payer expense transaction must ALSO reverse atomically!
+    expect(
+      (await repo2.reverseSharedBatch(
+        id: batch.id,
+        reason: 'Cancelled order',
+      )).isSuccess,
+      isTrue,
+    );
+    final snap3 = (await repo2.loadSnapshot()).valueOrNull!;
+    expect(snap3.batches.first.status, 'reversed');
+    expect(snap3.transactions.first.isReversed, isTrue);
+    expect(
+      FinancialEngine.calculateAccountBalance(
+        account: snap3.accounts.first,
+        allTransactions: snap3.transactions,
+      ).currentBalance.toPlainString(),
+      '5000.00',
+    );
+    await db2.close();
   });
 }

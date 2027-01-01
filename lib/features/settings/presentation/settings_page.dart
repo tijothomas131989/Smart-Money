@@ -302,6 +302,35 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
               const Divider(),
               ListTile(
                 dense: true,
+                leading: const Icon(Icons.person_outline, size: 20),
+                title: const Text(
+                  'Primary Profile ("You")',
+                  style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
+                ),
+                subtitle: Text(
+                  snap?.people.where((p) => p.isSelf).firstOrNull?.name ??
+                      'Not set — tap People to choose yourself',
+                  style: TextStyle(fontSize: 10.5, color: tokens.textSecondary),
+                ),
+                trailing: const Icon(Icons.chevron_right, size: 18),
+                onTap: () => context.push('/people'),
+              ),
+              const Divider(),
+              ListTile(
+                dense: true,
+                leading: const Icon(Icons.public_outlined, size: 20),
+                title: const Text(
+                  'Device Region & Timezone',
+                  style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
+                ),
+                subtitle: Text(
+                  '${DateTime.now().timeZoneName} (UTC${DateTime.now().timeZoneOffset.isNegative ? '' : '+'}${DateTime.now().timeZoneOffset.inHours}:${(DateTime.now().timeZoneOffset.inMinutes.abs() % 60).toString().padLeft(2, '0')})',
+                  style: TextStyle(fontSize: 10.5, color: tokens.textSecondary),
+                ),
+              ),
+              const Divider(),
+              ListTile(
+                dense: true,
                 leading: const Icon(Icons.privacy_tip_outlined, size: 20),
                 title: const Text(
                   'Privacy & About Smart Money',

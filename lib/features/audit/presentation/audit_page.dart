@@ -68,6 +68,7 @@ class _AuditPageState extends ConsumerState<AuditPage> {
   @override
   Widget build(BuildContext context) {
     final tokens = SmartMoneyTokens.of(context);
+    final dateFmt = ref.watch(dateFormatProvider);
     return GradientScaffoldBody(
       child: Scaffold(
         backgroundColor: Colors.transparent,
@@ -112,7 +113,7 @@ class _AuditPageState extends ConsumerState<AuditPage> {
                   Text(
                     _latest == null
                         ? 'No audit has been run yet. Missing data is reported honestly as UNVERIFIED.'
-                        : 'Last run ${DateFormat('dd MMM yyyy, HH:mm').format(_latest!.ranAt.toLocal())} (${_latest!.durationMs}ms)',
+                        : 'Last run ${DateFormat('$dateFmt, HH:mm').format(_latest!.ranAt.toLocal())} (${_latest!.durationMs}ms)',
                     style: TextStyle(
                       fontSize: 10.5,
                       color: tokens.textSecondary,
@@ -252,8 +253,7 @@ class _AuditPageState extends ConsumerState<AuditPage> {
                     return ListTile(
                       dense: true,
                       title: Text(
-                        DateFormat('dd MMM yyyy, HH:mm')
-                            .format(r.ranAt.toLocal()),
+                        DateFormat('$dateFmt, HH:mm').format(r.ranAt.toLocal()),
                         style: const TextStyle(fontSize: 12),
                       ),
                       subtitle: Text(
