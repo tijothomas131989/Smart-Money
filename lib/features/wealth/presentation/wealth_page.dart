@@ -35,8 +35,7 @@ class _WealthPageState extends ConsumerState<WealthPage> {
         var totalCurrentVal = BigInt.zero;
         for (final p in invPerfs.where(
           (x) =>
-              x.investment.currencyCode == reporting &&
-              x.investment.groupType != InvestmentGroup.charity,
+              x.investment.currencyCode == reporting && !x.investment.isCharity,
         )) {
           totalInvested += p.invested.minorUnits;
           totalCurrentVal += (p.currentValue ?? p.invested).minorUnits;
@@ -190,6 +189,8 @@ class _WealthPageState extends ConsumerState<WealthPage> {
                                     ),
                                     subtitle: Text(
                                       [
+                                        inv.institution ??
+                                            inv.effectiveAccountType.label,
                                         'Invested ${p.invested.format()}',
                                         if (p.valuationSource != null)
                                           p.valuationSource!.label

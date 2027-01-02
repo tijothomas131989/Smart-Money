@@ -241,7 +241,8 @@ GoRouter createSmartMoneyRouter() {
       GoRoute(
         parentNavigatorKey: _rootNavigatorKey,
         path: '/forms/investment',
-        builder: (_, _) => const InvestmentFormPage(),
+        builder: (_, state) =>
+            InvestmentFormPage(editId: state.uri.queryParameters['editId']),
       ),
       GoRoute(
         parentNavigatorKey: _rootNavigatorKey,

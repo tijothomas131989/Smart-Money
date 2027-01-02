@@ -109,6 +109,58 @@ class InvestmentPerformance {
   final ValuationSource? valuationSource;
 }
 
+class InvestmentCalculationBreakdown {
+  const InvestmentCalculationBreakdown({
+    required this.investedAmount,
+    required this.fees,
+    required this.costBasis,
+    this.units,
+    this.breakEvenUnitPrice,
+    required this.hasValuation,
+    this.currentValue,
+    this.gainLoss,
+    this.roiPercent,
+    this.netGainAfterFees,
+    this.netRoiAfterFeesPercent,
+    this.holdingDays,
+    this.cagrPercent,
+    this.projectedTotalContributed,
+    this.projectedMaturityValue,
+    this.projectedInterestOrReturn,
+    this.projectedTaxWithheld,
+    this.projectedAfterTaxReturn,
+    this.estimatedTaxDeduction,
+    this.maturityDate,
+    required this.formulaLabel,
+  });
+
+  final Money investedAmount;
+  final Money fees;
+  final Money costBasis;
+  final double? units;
+  final double? breakEvenUnitPrice;
+  final bool hasValuation;
+  final Money? currentValue;
+  final Money? gainLoss;
+  final double? roiPercent;
+  final Money? netGainAfterFees;
+  final double? netRoiAfterFeesPercent;
+  final int? holdingDays;
+  final double? cagrPercent;
+
+  /// Strictly projected estimates — NEVER recorded as real market valuations!
+  final Money? projectedTotalContributed;
+  final Money? projectedMaturityValue;
+  final Money? projectedInterestOrReturn;
+  final Money? projectedTaxWithheld;
+  final Money? projectedAfterTaxReturn;
+
+  /// Estimated tax deduction for eligible charitable donations.
+  final Money? estimatedTaxDeduction;
+  final DateTime? maturityDate;
+  final String formulaLabel;
+}
+
 class LoanCalculationBreakdown {
   const LoanCalculationBreakdown({
     required this.scheduledPayment,
@@ -486,7 +538,7 @@ class FinancialEngine {
     for (final inv in investments) {
       if (inv.status != 'active') continue;
       // Charity/Donation is NOT an asset holding in net worth!
-      if (inv.groupType == InvestmentGroup.charity) continue;
+      if (inv.isCharity) continue;
       final val = inv.latestValuation?.value ?? inv.investedAmount;
       final c = convertOrTrack(val);
       if (c != null) investmentAssets += c;
@@ -564,6 +616,237 @@ class FinancialEngine {
       isStale: latest.isStaleAt((now ?? DateTime.now()).toUtc()),
       valuationDate: latest.valuedAt,
       valuationSource: latest.source,
+    );
+  }
+
+  /// Complete transparent calculation breakdown for any investment category / account type.
+  /// Strictly separates real valuation-based ROI/CAGR from projected compounding estimates.
+  static InvestmentCalculationBreakdown calculateInvestmentBreakdown({
+    required Money investedAmount,
+    Money? fees,
+    double? units,
+    Money? currentValuation,
+    DateTime? startDate,
+    DateTime? valuationDate,
+    int? tenureMonths,
+    DateTime? maturityDate,
+    int? expectedRateBps,
+    PaymentFrequency compoundingFrequency = PaymentFrequency.quarterly,
+    InvestmentAccountType accountType = InvestmentAccountType.other,
+    bool isCharity = false,
+    bool taxDeductible = false,
+    double? deductionPercent,
+    double? periodicContribution,
+    PaymentFrequency? contributionFrequency,
+    double? tdsTaxPct,
+    DateTime? now,
+  }) {
+    final code = investedAmount.currencyCode;
+    final prec = investedAmount.precision;
+    Money toMoney(double val) {
+      final safe = val.isFinite && val > 0 ? val : 0.0;
+      return Money.fromMinor(
+        ScaledDecimal.parse(safe.toStringAsFixed(6)).toMinorUnits(prec),
+        code,
+        precision: prec,
+      );
+    }
+
+    final effFees = (fees != null && fees.currencyCode == code)
+        ? fees
+        : Money.zero(code, precision: prec);
+    final costBasis = investedAmount + effFees;
+    final hasUnits = units != null && units > 0;
+    final breakEvenUnit = hasUnits ? costBasis.toDisplayDouble() / units : null;
+
+    final baseStart = (startDate ?? now ?? DateTime.now()).toUtc();
+    final effMaturity =
+        maturityDate?.toUtc() ??
+        (tenureMonths != null && tenureMonths > 0
+            ? DateTime.utc(
+                baseStart.year,
+                baseStart.month + tenureMonths,
+                baseStart.day,
+              )
+            : null);
+
+    // 1. Actual performance from real recorded valuation ONLY
+    final hasVal =
+        currentValuation != null && currentValuation.currencyCode == code;
+    Money? gainLoss;
+    double? roiPct;
+    Money? netGain;
+    double? netRoiPct;
+    int? holdingDays;
+    double? cagrPct;
+
+    if (hasVal) {
+      gainLoss = currentValuation - investedAmount;
+      netGain = currentValuation - costBasis;
+      final invD = investedAmount.toDisplayDouble();
+      final cbD = costBasis.toDisplayDouble();
+      final curD = currentValuation.toDisplayDouble();
+      if (invD > 0) {
+        roiPct = ((curD - invD) / invD) * 100.0;
+      }
+      if (cbD > 0) {
+        netRoiPct = ((curD - cbD) / cbD) * 100.0;
+      }
+      if (startDate != null) {
+        final endRef = (valuationDate ?? now ?? DateTime.now()).toUtc();
+        final days = endRef.difference(startDate.toUtc()).inDays;
+        if (days > 0) holdingDays = days;
+        if (days >= 30 && cbD > 0 && curD > 0) {
+          cagrPct =
+              (math.pow(curD / cbD, 365.0 / days).toDouble() - 1.0) * 100.0;
+        }
+      }
+    }
+
+    // 2. Charitable tax deduction estimate
+    Money? taxDeduction;
+    if (isCharity &&
+        taxDeductible &&
+        deductionPercent != null &&
+        deductionPercent > 0) {
+      final clamped = deductionPercent.clamp(0.0, 100.0);
+      taxDeduction = toMoney(
+        investedAmount.toDisplayDouble() * (clamped / 100.0),
+      );
+    }
+
+    // 3. Projected compounding maturity (strictly labeled projected — never fake valuation!)
+    Money? projTotalContrib;
+    Money? projMaturity;
+    Money? projReturn;
+    Money? projTax;
+    Money? projAfterTax;
+    final hasProjectedRate =
+        !isCharity &&
+        expectedRateBps != null &&
+        expectedRateBps > 0 &&
+        tenureMonths != null &&
+        tenureMonths > 0;
+
+    String formulaLabel;
+    if (isCharity) {
+      formulaLabel = taxDeductible && deductionPercent != null
+          ? 'Charity Contribution • Tax deduction est. ${deductionPercent.toStringAsFixed(0)}%'
+          : 'Charity Contribution (excluded from Net Worth assets)';
+    } else if (hasProjectedRate) {
+      final p = investedAmount.toDisplayDouble();
+      final rAnnual = expectedRateBps / 10000.0;
+      final m = compoundingFrequency.periodsPerYear.toDouble();
+      final years = tenureMonths / 12.0;
+
+      // Lump sum compound value
+      final lumpFv = p * math.pow(1.0 + (rAnnual / m), m * years).toDouble();
+
+      // Optional recurring contribution stream (RD / PPF / SIP / 401k)
+      var annuityFv = 0.0;
+      var extraContrib = 0.0;
+      final pmt = periodicContribution ?? 0.0;
+      if (pmt > 0) {
+        final cFreq = contributionFrequency ?? PaymentFrequency.monthly;
+        final n = cFreq.scheduledPaymentCount(tenureMonths);
+        extraContrib = pmt * n;
+        final rEff = effectiveRatePerPayment(
+          annualRateBps: expectedRateBps,
+          compoundingFrequency: compoundingFrequency,
+          paymentFrequency: cFreq,
+        );
+        if (rEff <= 0) {
+          annuityFv = extraContrib;
+        } else {
+          annuityFv = pmt * ((math.pow(1.0 + rEff, n).toDouble() - 1.0) / rEff);
+        }
+      }
+
+      final totalContrib = p + extraContrib;
+      final grossFv = lumpFv + annuityFv;
+      final grossGain = grossFv - totalContrib;
+
+      projTotalContrib = toMoney(totalContrib);
+      projMaturity = toMoney(grossFv);
+      projReturn = toMoney(grossGain);
+
+      if (tdsTaxPct != null && tdsTaxPct > 0 && grossGain > 0) {
+        final clampedTds = tdsTaxPct.clamp(0.0, 100.0);
+        final taxAmt = grossGain * (clampedTds / 100.0);
+        projTax = toMoney(taxAmt);
+        projAfterTax = toMoney(grossGain - taxAmt);
+      } else {
+        projAfterTax = projReturn;
+      }
+
+      formulaLabel = pmt > 0
+          ? 'Compound + Recurring (${compoundingFrequency.label}): P(1+r/m)^(mt) + PMT annuity'
+          : 'Compound Maturity (${compoundingFrequency.label}): A = P × (1 + r/m)^(m×t)';
+    } else if (hasVal) {
+      formulaLabel = cagrPct != null
+          ? 'Actual Valuation • ROI = (V − Cost)/Cost • CAGR = (V/Cost)^(365/d) − 1'
+          : 'Actual Valuation • ROI = (Current − Invested) / Invested × 100';
+    } else if (hasUnits) {
+      formulaLabel =
+          'Cost Basis = Invested + Fees • Break-even = Cost Basis / Units';
+    } else {
+      formulaLabel =
+          '${accountType.label} • Record a valuation to calculate actual ROI';
+    }
+
+    return InvestmentCalculationBreakdown(
+      investedAmount: investedAmount,
+      fees: effFees,
+      costBasis: costBasis,
+      units: hasUnits ? units : null,
+      breakEvenUnitPrice: breakEvenUnit,
+      hasValuation: hasVal,
+      currentValue: hasVal ? currentValuation : null,
+      gainLoss: gainLoss,
+      roiPercent: roiPct,
+      netGainAfterFees: netGain,
+      netRoiAfterFeesPercent: netRoiPct,
+      holdingDays: holdingDays,
+      cagrPercent: cagrPct,
+      projectedTotalContributed: projTotalContrib,
+      projectedMaturityValue: projMaturity,
+      projectedInterestOrReturn: projReturn,
+      projectedTaxWithheld: projTax,
+      projectedAfterTaxReturn: projAfterTax,
+      estimatedTaxDeduction: taxDeduction,
+      maturityDate: effMaturity,
+      formulaLabel: formulaLabel,
+    );
+  }
+
+  /// Convenience wrapper computing [InvestmentCalculationBreakdown] from a stored [InvestmentEntity].
+  static InvestmentCalculationBreakdown calculateInvestmentEntityBreakdown(
+    InvestmentEntity inv, {
+    DateTime? now,
+  }) {
+    final latest = inv.latestValuation;
+    final d = inv.details;
+    return calculateInvestmentBreakdown(
+      investedAmount: inv.investedAmount,
+      fees: inv.fees,
+      units: inv.units,
+      currentValuation: latest?.value,
+      startDate: inv.startDate,
+      valuationDate: latest?.valuedAt,
+      tenureMonths: inv.tenureMonths,
+      maturityDate: inv.maturityDate,
+      expectedRateBps: inv.expectedRateBps,
+      compoundingFrequency: inv.compoundingFrequency,
+      accountType: inv.effectiveAccountType,
+      isCharity: inv.isCharity,
+      taxDeductible: d?.taxDeductible ?? false,
+      deductionPercent: d?.deductionPercent,
+      periodicContribution: d?.periodicContribution,
+      contributionFrequency: d?.contributionFrequency == null
+          ? null
+          : PaymentFrequency.fromDb(d!.contributionFrequency!),
+      tdsTaxPct: d?.tdsTaxPct,
+      now: now,
     );
   }
 

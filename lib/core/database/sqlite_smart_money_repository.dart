@@ -455,10 +455,24 @@ class SqliteSmartMoneyRepository implements SmartMoneyRepository {
       final investments = invRows.map((r) {
         final id = r['id'] as String;
         final code = r['currency_code'] as String;
+        final feesRaw = r['fees_minor'] as String?;
+        final unitPriceRaw = r['unit_price_minor'] as String?;
+        final startRaw = r['start_date'] as String?;
+        final matRaw = r['maturity_date'] as String?;
+        final compRaw = r['compounding_frequency'] as String?;
+        final payoutRaw = r['payout_frequency'] as String?;
+        final riskRaw = r['risk_level'] as String?;
+        final accTypeRaw = r['account_type'] as String?;
         return InvestmentEntity(
           id: id,
           name: r['name'] as String,
           groupType: InvestmentGroup.fromDb(r['group_type'] as String),
+          accountType: accTypeRaw == null
+              ? null
+              : InvestmentAccountType.fromDb(accTypeRaw),
+          institution: r['institution'] as String?,
+          accountNumber: r['account_number'] as String?,
+          countryName: r['country_name'] as String?,
           accountId: r['account_id'] as String?,
           personId: r['person_id'] as String?,
           householdId: r['household_id'] as String?,
@@ -466,6 +480,25 @@ class SqliteSmartMoneyRepository implements SmartMoneyRepository {
           investedAmount: Money.fromMinor(
             BigInt.parse(r['invested_minor'] as String),
             code,
+          ),
+          fees: feesRaw == null
+              ? null
+              : Money.fromMinor(BigInt.parse(feesRaw), code),
+          units: (r['units'] as num?)?.toDouble(),
+          unitPrice: unitPriceRaw == null
+              ? null
+              : Money.fromMinor(BigInt.parse(unitPriceRaw), code),
+          startDate: startRaw == null ? null : _parseDt(startRaw),
+          tenureMonths: r['tenure_months'] as int?,
+          maturityDate: matRaw == null ? null : _parseDt(matRaw),
+          expectedRateBps: r['expected_rate_bps'] as int?,
+          compoundingFrequency: compRaw == null
+              ? PaymentFrequency.quarterly
+              : PaymentFrequency.fromDb(compRaw),
+          payoutFrequency: InvestmentPayoutFrequency.fromDb(payoutRaw),
+          riskLevel: InvestmentRiskLevel.fromDb(riskRaw),
+          details: InvestmentDetails.fromJsonString(
+            r['details_json'] as String?,
           ),
           notes: r['notes'] as String?,
           status: r['status'] as String,
@@ -2385,11 +2418,27 @@ class SqliteSmartMoneyRepository implements SmartMoneyRepository {
     String? id,
     required String name,
     required InvestmentGroup groupType,
+    InvestmentAccountType? accountType,
+    String? institution,
+    String? accountNumber,
+    String? countryName,
     String? accountId,
     String? personId,
     String? householdId,
     required String currencyCode,
     required Money investedAmount,
+    Money? fees,
+    double? units,
+    Money? unitPrice,
+    DateTime? startDate,
+    int? tenureMonths,
+    DateTime? maturityDate,
+    int? expectedRateBps,
+    PaymentFrequency compoundingFrequency = PaymentFrequency.quarterly,
+    InvestmentPayoutFrequency payoutFrequency =
+        InvestmentPayoutFrequency.atMaturity,
+    InvestmentRiskLevel riskLevel = InvestmentRiskLevel.moderate,
+    InvestmentDetails? details,
     Money? initialValuation,
     ValuationSource initialValuationSource = ValuationSource.manual,
     String? notes,
@@ -2406,28 +2455,93 @@ class SqliteSmartMoneyRepository implements SmartMoneyRepository {
         ValidationFailure('Invested amount cannot be negative.'),
       );
     }
+    if (fees != null && fees.isNegative) {
+      return const FailureResult(ValidationFailure('Fees cannot be negative.'));
+    }
+    if (units != null && units < 0) {
+      return const FailureResult(
+        ValidationFailure('Units / quantity cannot be negative.'),
+      );
+    }
+    if (unitPrice != null && unitPrice.isNegative) {
+      return const FailureResult(
+        ValidationFailure('Unit price cannot be negative.'),
+      );
+    }
+    if (expectedRateBps != null && expectedRateBps < 0) {
+      return const FailureResult(
+        ValidationFailure('Expected annual rate cannot be negative.'),
+      );
+    }
+    if (tenureMonths != null && tenureMonths < 0) {
+      return const FailureResult(
+        ValidationFailure('Tenure months cannot be negative.'),
+      );
+    }
     final code = currencyCode.trim().toUpperCase();
+    final effAccountType = accountType ?? groupType.defaultAccountType;
+    final cleanInst = institution?.trim().isEmpty == true
+        ? null
+        : institution?.trim();
+    final cleanAccNum = accountNumber?.trim().isEmpty == true
+        ? null
+        : accountNumber?.trim();
+    final cleanCountry = countryName?.trim().isEmpty == true
+        ? null
+        : countryName?.trim();
+    final cleanNotes = notes?.trim().isEmpty == true ? null : notes?.trim();
+    final detailsJson = details?.toJsonString();
+    final effectiveStart = startDate?.toUtc();
+    final effectiveMaturity =
+        maturityDate?.toUtc() ??
+        (effectiveStart != null && tenureMonths != null && tenureMonths > 0
+            ? DateTime.utc(
+                effectiveStart.year,
+                effectiveStart.month + tenureMonths,
+                effectiveStart.day,
+              )
+            : null);
+
     try {
       final now = DateTime.now().toUtc();
       final nowIso = now.toIso8601String();
       final invId = id ?? _uuid.v4();
       final savedVals = <InvestmentValuationEntity>[];
 
+      final sharedCols = <String, Object?>{
+        'name': trimmed,
+        'group_type': groupType.dbValue,
+        'account_type': effAccountType.dbValue,
+        'institution': cleanInst,
+        'account_number': cleanAccNum,
+        'country_name': cleanCountry,
+        'account_id': accountId,
+        'person_id': personId,
+        'household_id': householdId,
+        'invested_minor': investedAmount.minorUnits.toString(),
+        'fees_minor': fees?.minorUnits.toString(),
+        'units': units,
+        'unit_price_minor': unitPrice?.minorUnits.toString(),
+        'start_date': effectiveStart?.toIso8601String(),
+        'tenure_months': tenureMonths,
+        'maturity_date': effectiveMaturity?.toIso8601String(),
+        'expected_rate_bps': expectedRateBps,
+        'compounding_frequency': compoundingFrequency.dbValue,
+        'payout_frequency': payoutFrequency.dbValue,
+        'risk_level': riskLevel.dbValue,
+        'details_json': detailsJson,
+        'notes': cleanNotes,
+        'updated_at': nowIso,
+      };
+
       await _db.transaction((txn) async {
         if (id == null) {
           await txn.insert('investments', {
             'id': invId,
-            'name': trimmed,
-            'group_type': groupType.dbValue,
-            'account_id': accountId,
-            'person_id': personId,
-            'household_id': householdId,
             'currency_code': code,
-            'invested_minor': investedAmount.minorUnits.toString(),
-            'notes': notes?.trim().isEmpty == true ? null : notes?.trim(),
             'status': 'active',
             'created_at': nowIso,
-            'updated_at': nowIso,
+            ...sharedCols,
           });
           if (initialValuation != null) {
             final vid = _uuid.v4();
@@ -2435,7 +2549,7 @@ class SqliteSmartMoneyRepository implements SmartMoneyRepository {
               'id': vid,
               'investment_id': invId,
               'value_minor': initialValuation.minorUnits.toString(),
-              'valued_at': nowIso,
+              'valued_at': (effectiveStart ?? now).toIso8601String(),
               'source': initialValuationSource.dbValue,
               'notes': 'Initial valuation',
               'created_at': nowIso,
@@ -2445,31 +2559,41 @@ class SqliteSmartMoneyRepository implements SmartMoneyRepository {
                 id: vid,
                 investmentId: invId,
                 value: initialValuation,
-                valuedAt: now,
+                valuedAt: effectiveStart ?? now,
                 source: initialValuationSource,
                 notes: 'Initial valuation',
                 createdAt: now,
               ),
             );
           }
+          final totalOutflow = fees != null && fees.isPositive
+              ? investedAmount + fees
+              : investedAmount;
           if (recordFundingTransaction &&
               accountId != null &&
-              investedAmount.isPositive) {
+              totalOutflow.isPositive) {
+            final isCharity =
+                groupType == InvestmentGroup.charity ||
+                effAccountType == InvestmentAccountType.charitable;
+            final isCrypto =
+                groupType == InvestmentGroup.crypto ||
+                effAccountType == InvestmentAccountType.cryptoWallet;
+            final feeNote = fees != null && fees.isPositive
+                ? ' (incl. fees ${fees.format()})'
+                : '';
             await txn.insert('transactions', {
               'id': _uuid.v4(),
               'type': TransactionType.expense.dbValue,
-              'amount_minor': investedAmount.minorUnits.toString(),
+              'amount_minor': totalOutflow.minorUnits.toString(),
               'currency_code': code,
-              'occurred_at': nowIso,
-              'category_id': groupType == InvestmentGroup.charity
+              'occurred_at': (effectiveStart ?? now).toIso8601String(),
+              'category_id': isCharity
                   ? 'cat_inv_charity'
-                  : (groupType == InvestmentGroup.crypto
-                        ? 'cat_inv_crypto'
-                        : 'cat_inv_equity'),
+                  : (isCrypto ? 'cat_inv_crypto' : 'cat_inv_equity'),
               'source_account_id': accountId,
               'person_id': personId,
               'household_id': householdId,
-              'description': 'Investment contribution: $trimmed',
+              'description': 'Investment contribution: $trimmed$feeNote',
               'linked_investment_id': invId,
               'is_reversed': 0,
               'created_at': nowIso,
@@ -2481,21 +2605,12 @@ class SqliteSmartMoneyRepository implements SmartMoneyRepository {
             'investment',
             invId,
             'create',
-            'Added investment $trimmed',
+            'Added investment $trimmed (${effAccountType.label})',
           );
         } else {
           await txn.update(
             'investments',
-            {
-              'name': trimmed,
-              'group_type': groupType.dbValue,
-              'account_id': accountId,
-              'person_id': personId,
-              'household_id': householdId,
-              'invested_minor': investedAmount.minorUnits.toString(),
-              'notes': notes?.trim().isEmpty == true ? null : notes?.trim(),
-              'updated_at': nowIso,
-            },
+            {'currency_code': code, ...sharedCols},
             where: 'id = ?',
             whereArgs: [invId],
           );
@@ -2504,7 +2619,7 @@ class SqliteSmartMoneyRepository implements SmartMoneyRepository {
             'investment',
             invId,
             'update',
-            'Updated investment $trimmed',
+            'Updated investment $trimmed (${effAccountType.label})',
           );
         }
       });
@@ -2514,12 +2629,27 @@ class SqliteSmartMoneyRepository implements SmartMoneyRepository {
           id: invId,
           name: trimmed,
           groupType: groupType,
+          accountType: effAccountType,
+          institution: cleanInst,
+          accountNumber: cleanAccNum,
+          countryName: cleanCountry,
           accountId: accountId,
           personId: personId,
           householdId: householdId,
           currencyCode: code,
           investedAmount: investedAmount,
-          notes: notes?.trim(),
+          fees: fees,
+          units: units,
+          unitPrice: unitPrice,
+          startDate: effectiveStart,
+          tenureMonths: tenureMonths,
+          maturityDate: effectiveMaturity,
+          expectedRateBps: expectedRateBps,
+          compoundingFrequency: compoundingFrequency,
+          payoutFrequency: payoutFrequency,
+          riskLevel: riskLevel,
+          details: details?.isEmpty == true ? null : details,
+          notes: cleanNotes,
           valuations: savedVals,
           createdAt: now,
           updatedAt: now,

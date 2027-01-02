@@ -129,16 +129,110 @@ enum SettlementStatus {
   final String label;
 }
 
-enum InvestmentGroup {
-  profitableVenture('profitable_venture', 'Profitable Venture'),
-  shareMarket('share_market', 'Share Market'),
-  crypto('crypto', 'Crypto / Bitcoin'),
-  nonProfitable('non_profitable', 'Non-Profitable / Other'),
-  charity('charity', 'Charity / Donation');
+enum InvestmentAccountType {
+  brokerage('brokerage', 'Brokerage / Demat Account'),
+  retirement('retirement', 'Retirement / Pension Account'),
+  cryptoWallet('crypto_wallet', 'Crypto Wallet / Exchange'),
+  savingsFd('savings_fd', 'Savings / Fixed Deposit (FD / RD)'),
+  cashPhysical('cash_physical', 'Savings / Cash / Physical Asset'),
+  charitable('charitable', 'Charitable / Donation / Trust'),
+  businessVenture('business_venture', 'Business / Venture / Equity'),
+  other('other', 'Other Investment Account');
 
-  const InvestmentGroup(this.dbValue, this.label);
+  const InvestmentAccountType(this.dbValue, this.label);
   final String dbValue;
   final String label;
+
+  static InvestmentAccountType fromDb(String? value) =>
+      InvestmentAccountType.values.firstWhere(
+        (e) => e.dbValue == value,
+        orElse: () => InvestmentAccountType.other,
+      );
+}
+
+enum InvestmentRiskLevel {
+  low('low', 'Low Risk'),
+  moderate('moderate', 'Moderate Risk'),
+  high('high', 'High Risk'),
+  veryHigh('very_high', 'Very High Risk');
+
+  const InvestmentRiskLevel(this.dbValue, this.label);
+  final String dbValue;
+  final String label;
+
+  static InvestmentRiskLevel fromDb(String? value) =>
+      InvestmentRiskLevel.values.firstWhere(
+        (e) => e.dbValue == value,
+        orElse: () => InvestmentRiskLevel.moderate,
+      );
+}
+
+enum InvestmentPayoutFrequency {
+  atMaturity('at_maturity', 'At Maturity'),
+  monthly('monthly', 'Monthly'),
+  quarterly('quarterly', 'Quarterly'),
+  halfYearly('half_yearly', 'Half-Yearly'),
+  annual('annual', 'Yearly'),
+  reinvested('reinvested', 'Reinvested / Accumulating');
+
+  const InvestmentPayoutFrequency(this.dbValue, this.label);
+  final String dbValue;
+  final String label;
+
+  static InvestmentPayoutFrequency fromDb(String? value) =>
+      InvestmentPayoutFrequency.values.firstWhere(
+        (e) => e.dbValue == value,
+        orElse: () => InvestmentPayoutFrequency.atMaturity,
+      );
+}
+
+enum InvestmentGroup {
+  profitableVenture(
+    'profitable_venture',
+    'Profitable Venture',
+    InvestmentAccountType.businessVenture,
+  ),
+  shareMarket(
+    'share_market',
+    'Share Market / Equities',
+    InvestmentAccountType.brokerage,
+  ),
+  crypto(
+    'crypto',
+    'Crypto / Digital Assets',
+    InvestmentAccountType.cryptoWallet,
+  ),
+  fixedDeposit(
+    'fixed_deposit',
+    'Fixed / Term Deposit (FD / RD)',
+    InvestmentAccountType.savingsFd,
+  ),
+  retirement(
+    'retirement',
+    'Retirement / Pension',
+    InvestmentAccountType.retirement,
+  ),
+  preciousMetals(
+    'precious_metals',
+    'Gold / Silver / Metals',
+    InvestmentAccountType.cashPhysical,
+  ),
+  realEstate(
+    'real_estate',
+    'Real Estate / Land',
+    InvestmentAccountType.cashPhysical,
+  ),
+  nonProfitable(
+    'non_profitable',
+    'Non-Profitable / Other',
+    InvestmentAccountType.other,
+  ),
+  charity('charity', 'Charity / Donation', InvestmentAccountType.charitable);
+
+  const InvestmentGroup(this.dbValue, this.label, this.defaultAccountType);
+  final String dbValue;
+  final String label;
+  final InvestmentAccountType defaultAccountType;
 
   static InvestmentGroup fromDb(String value) =>
       InvestmentGroup.values.firstWhere(
@@ -877,16 +971,352 @@ class InvestmentValuationEntity extends Equatable {
   List<Object?> get props => [id, investmentId, value, valuedAt, source];
 }
 
+class InvestmentDetails extends Equatable {
+  const InvestmentDetails({
+    // Brokerage / Equities
+    this.tickerSymbol,
+    this.exchange,
+    this.assetSubtype,
+    this.dividendYieldPct,
+    this.taxStatus,
+    // Retirement / Pension
+    this.schemeName,
+    this.employerMatchPct,
+    this.contributionFrequency,
+    this.periodicContribution,
+    this.taxBenefitSection,
+    // Crypto Wallet / Exchange
+    this.coinSymbol,
+    this.network,
+    this.walletType,
+    this.walletAddressHint,
+    this.stakingApyPct,
+    // Savings / FD / RD
+    this.depositSubtype,
+    this.autoRenew = false,
+    this.tdsTaxPct,
+    // Cash / Physical Assets
+    this.unitLabel,
+    this.purityOrGrade,
+    this.locationOrStorage,
+    this.documentDetails,
+    this.annualHoldingCost,
+    // Charitable / Donation / Trust
+    this.recipientOrg,
+    this.registrationId,
+    this.purpose,
+    this.taxDeductible = false,
+    this.deductionPercent,
+    this.isRecurring = false,
+    // Business / Venture
+    this.entityName,
+    this.equityPercent,
+    this.role,
+    this.revenueSharePct,
+    this.agreementDetails,
+    // Shared optional field
+    this.nomineeName,
+  });
+
+  // Brokerage / Equities
+  final String? tickerSymbol;
+  final String? exchange;
+  final String? assetSubtype;
+  final double? dividendYieldPct;
+  final String? taxStatus;
+
+  // Retirement / Pension
+  final String? schemeName;
+  final double? employerMatchPct;
+  final String? contributionFrequency;
+  final double? periodicContribution;
+  final String? taxBenefitSection;
+
+  // Crypto Wallet / Exchange
+  final String? coinSymbol;
+  final String? network;
+  final String? walletType;
+  final String? walletAddressHint;
+  final double? stakingApyPct;
+
+  // Savings / FD / RD
+  final String? depositSubtype;
+  final bool autoRenew;
+  final double? tdsTaxPct;
+
+  // Cash / Physical Assets
+  final String? unitLabel;
+  final String? purityOrGrade;
+  final String? locationOrStorage;
+  final String? documentDetails;
+  final double? annualHoldingCost;
+
+  // Charitable / Donation / Trust
+  final String? recipientOrg;
+  final String? registrationId;
+  final String? purpose;
+  final bool taxDeductible;
+  final double? deductionPercent;
+  final bool isRecurring;
+
+  // Business / Venture
+  final String? entityName;
+  final double? equityPercent;
+  final String? role;
+  final double? revenueSharePct;
+  final String? agreementDetails;
+
+  // Shared nominee
+  final String? nomineeName;
+
+  static String? _clean(String? s) {
+    final t = s?.trim();
+    return (t == null || t.isEmpty) ? null : t;
+  }
+
+  bool get isEmpty => toMap().isEmpty;
+
+  Map<String, dynamic> toMap() {
+    final m = <String, dynamic>{};
+    void putStr(String k, String? v) {
+      final c = _clean(v);
+      if (c != null) m[k] = c;
+    }
+
+    void putNum(String k, double? v) {
+      if (v != null && v.isFinite) m[k] = v;
+    }
+
+    putStr('tickerSymbol', tickerSymbol);
+    putStr('exchange', exchange);
+    putStr('assetSubtype', assetSubtype);
+    putNum('dividendYieldPct', dividendYieldPct);
+    putStr('taxStatus', taxStatus);
+    putStr('schemeName', schemeName);
+    putNum('employerMatchPct', employerMatchPct);
+    putStr('contributionFrequency', contributionFrequency);
+    putNum('periodicContribution', periodicContribution);
+    putStr('taxBenefitSection', taxBenefitSection);
+    putStr('coinSymbol', coinSymbol);
+    putStr('network', network);
+    putStr('walletType', walletType);
+    putStr('walletAddressHint', walletAddressHint);
+    putNum('stakingApyPct', stakingApyPct);
+    putStr('depositSubtype', depositSubtype);
+    if (autoRenew) m['autoRenew'] = true;
+    putNum('tdsTaxPct', tdsTaxPct);
+    putStr('unitLabel', unitLabel);
+    putStr('purityOrGrade', purityOrGrade);
+    putStr('locationOrStorage', locationOrStorage);
+    putStr('documentDetails', documentDetails);
+    putNum('annualHoldingCost', annualHoldingCost);
+    putStr('recipientOrg', recipientOrg);
+    putStr('registrationId', registrationId);
+    putStr('purpose', purpose);
+    if (taxDeductible) m['taxDeductible'] = true;
+    putNum('deductionPercent', deductionPercent);
+    if (isRecurring) m['isRecurring'] = true;
+    putStr('entityName', entityName);
+    putNum('equityPercent', equityPercent);
+    putStr('role', role);
+    putNum('revenueSharePct', revenueSharePct);
+    putStr('agreementDetails', agreementDetails);
+    putStr('nomineeName', nomineeName);
+    return m;
+  }
+
+  String? toJsonString() {
+    final m = toMap();
+    return m.isEmpty ? null : jsonEncode(m);
+  }
+
+  static InvestmentDetails? fromJsonString(String? raw) {
+    if (raw == null || raw.trim().isEmpty) return null;
+    try {
+      final decoded = jsonDecode(raw);
+      if (decoded is! Map) return null;
+      double? numVal(String k) => (decoded[k] as num?)?.toDouble();
+      String? strVal(String k) => _clean(decoded[k]?.toString());
+      final d = InvestmentDetails(
+        tickerSymbol: strVal('tickerSymbol'),
+        exchange: strVal('exchange'),
+        assetSubtype: strVal('assetSubtype'),
+        dividendYieldPct: numVal('dividendYieldPct'),
+        taxStatus: strVal('taxStatus'),
+        schemeName: strVal('schemeName'),
+        employerMatchPct: numVal('employerMatchPct'),
+        contributionFrequency: strVal('contributionFrequency'),
+        periodicContribution: numVal('periodicContribution'),
+        taxBenefitSection: strVal('taxBenefitSection'),
+        coinSymbol: strVal('coinSymbol'),
+        network: strVal('network'),
+        walletType: strVal('walletType'),
+        walletAddressHint: strVal('walletAddressHint'),
+        stakingApyPct: numVal('stakingApyPct'),
+        depositSubtype: strVal('depositSubtype'),
+        autoRenew: decoded['autoRenew'] == true,
+        tdsTaxPct: numVal('tdsTaxPct'),
+        unitLabel: strVal('unitLabel'),
+        purityOrGrade: strVal('purityOrGrade'),
+        locationOrStorage: strVal('locationOrStorage'),
+        documentDetails: strVal('documentDetails'),
+        annualHoldingCost: numVal('annualHoldingCost'),
+        recipientOrg: strVal('recipientOrg'),
+        registrationId: strVal('registrationId'),
+        purpose: strVal('purpose'),
+        taxDeductible: decoded['taxDeductible'] == true,
+        deductionPercent: numVal('deductionPercent'),
+        isRecurring: decoded['isRecurring'] == true,
+        entityName: strVal('entityName'),
+        equityPercent: numVal('equityPercent'),
+        role: strVal('role'),
+        revenueSharePct: numVal('revenueSharePct'),
+        agreementDetails: strVal('agreementDetails'),
+        nomineeName: strVal('nomineeName'),
+      );
+      return d.isEmpty ? null : d;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// Structured key/value rows for Detail UI and PDF reports.
+  List<(String label, String value)> detailRows() {
+    final rows = <(String, String)>[];
+    void add(String label, String? val) {
+      final c = _clean(val);
+      if (c != null) rows.add((label, c));
+    }
+
+    add('Subtype', assetSubtype ?? depositSubtype);
+    add('Ticker / Symbol', tickerSymbol ?? coinSymbol);
+    add('Exchange', exchange);
+    add('Network', network);
+    add('Wallet Type', walletType);
+    add('Address Hint', walletAddressHint);
+    add('Scheme', schemeName);
+    add('Entity / Venture', entityName);
+    add('Role', role);
+    add('Recipient Org', recipientOrg);
+    add('Registration / Tax ID', registrationId);
+    add('Purpose', purpose);
+    if (equityPercent != null) {
+      rows.add(('Equity Share', '${equityPercent!.toStringAsFixed(2)}%'));
+    }
+    if (revenueSharePct != null) {
+      rows.add(('Revenue Share', '${revenueSharePct!.toStringAsFixed(2)}%'));
+    }
+    if (dividendYieldPct != null) {
+      rows.add(('Dividend Yield', '${dividendYieldPct!.toStringAsFixed(2)}%'));
+    }
+    if (stakingApyPct != null) {
+      rows.add(('Staking APY', '${stakingApyPct!.toStringAsFixed(2)}%'));
+    }
+    if (employerMatchPct != null) {
+      rows.add(('Employer Match', '${employerMatchPct!.toStringAsFixed(2)}%'));
+    }
+    if (periodicContribution != null && periodicContribution! > 0) {
+      final freqLabel = contributionFrequency == null
+          ? ''
+          : ' / ${PaymentFrequency.fromDb(contributionFrequency!).label}';
+      rows.add((
+        'Periodic Contribution',
+        '${periodicContribution!.toStringAsFixed(2)}$freqLabel',
+      ));
+    }
+    if (tdsTaxPct != null && tdsTaxPct! > 0) {
+      rows.add(('TDS / Tax Withholding', '${tdsTaxPct!.toStringAsFixed(2)}%'));
+    }
+    if (taxDeductible) {
+      rows.add((
+        'Tax Deductible',
+        deductionPercent != null
+            ? 'Yes (${deductionPercent!.toStringAsFixed(0)}%)'
+            : 'Yes',
+      ));
+    }
+    add('Tax Status', taxStatus);
+    add('Tax Benefit Section', taxBenefitSection);
+    if (autoRenew) rows.add(('Auto-Renew', 'Enabled'));
+    if (isRecurring) rows.add(('Recurring', 'Yes'));
+    add('Purity / Grade', purityOrGrade);
+    add('Location / Storage', locationOrStorage);
+    if (annualHoldingCost != null && annualHoldingCost! > 0) {
+      rows.add(('Annual Holding Cost', annualHoldingCost!.toStringAsFixed(2)));
+    }
+    add('Documents / Proof', documentDetails ?? agreementDetails);
+    add('Nominee', nomineeName);
+    return rows;
+  }
+
+  String toSummary() =>
+      detailRows().take(4).map((e) => '${e.$1}: ${e.$2}').join(' • ');
+
+  @override
+  List<Object?> get props => [
+    tickerSymbol,
+    exchange,
+    assetSubtype,
+    dividendYieldPct,
+    taxStatus,
+    schemeName,
+    employerMatchPct,
+    contributionFrequency,
+    periodicContribution,
+    taxBenefitSection,
+    coinSymbol,
+    network,
+    walletType,
+    walletAddressHint,
+    stakingApyPct,
+    depositSubtype,
+    autoRenew,
+    tdsTaxPct,
+    unitLabel,
+    purityOrGrade,
+    locationOrStorage,
+    documentDetails,
+    annualHoldingCost,
+    recipientOrg,
+    registrationId,
+    purpose,
+    taxDeductible,
+    deductionPercent,
+    isRecurring,
+    entityName,
+    equityPercent,
+    role,
+    revenueSharePct,
+    agreementDetails,
+    nomineeName,
+  ];
+}
+
 class InvestmentEntity extends Equatable {
   const InvestmentEntity({
     required this.id,
     required this.name,
     required this.groupType,
+    this.accountType,
+    this.institution,
+    this.accountNumber,
+    this.countryName,
     this.accountId,
     this.personId,
     this.householdId,
     required this.currencyCode,
     required this.investedAmount,
+    this.fees,
+    this.units,
+    this.unitPrice,
+    this.startDate,
+    this.tenureMonths,
+    this.maturityDate,
+    this.expectedRateBps,
+    this.compoundingFrequency = PaymentFrequency.quarterly,
+    this.payoutFrequency = InvestmentPayoutFrequency.atMaturity,
+    this.riskLevel = InvestmentRiskLevel.moderate,
+    this.details,
     this.notes,
     this.status = 'active',
     this.valuations = const [],
@@ -897,16 +1327,42 @@ class InvestmentEntity extends Equatable {
   final String id;
   final String name;
   final InvestmentGroup groupType;
+  final InvestmentAccountType? accountType;
+  final String? institution;
+  final String? accountNumber;
+  final String? countryName;
   final String? accountId;
   final String? personId;
   final String? householdId;
   final String currencyCode;
   final Money investedAmount;
+  final Money? fees;
+  final double? units;
+  final Money? unitPrice;
+  final DateTime? startDate;
+  final int? tenureMonths;
+  final DateTime? maturityDate;
+
+  /// Expected/contracted annual return rate in basis points (e.g. 725 = 7.25% p.a.).
+  /// Strictly used for *projected* estimates, never written as a market valuation.
+  final int? expectedRateBps;
+  final PaymentFrequency compoundingFrequency;
+  final InvestmentPayoutFrequency payoutFrequency;
+  final InvestmentRiskLevel riskLevel;
+  final InvestmentDetails? details;
   final String? notes;
   final String status;
   final List<InvestmentValuationEntity> valuations;
   final DateTime createdAt;
   final DateTime updatedAt;
+
+  /// Effective account type, falling back to the group's default for legacy v1/v2 rows.
+  InvestmentAccountType get effectiveAccountType =>
+      accountType ?? groupType.defaultAccountType;
+
+  bool get isCharity =>
+      groupType == InvestmentGroup.charity ||
+      accountType == InvestmentAccountType.charitable;
 
   InvestmentValuationEntity? get latestValuation {
     if (valuations.isEmpty) return null;
@@ -920,7 +1376,22 @@ class InvestmentEntity extends Equatable {
     id,
     name,
     groupType,
+    accountType,
+    institution,
+    accountNumber,
+    countryName,
     investedAmount,
+    fees,
+    units,
+    unitPrice,
+    startDate,
+    tenureMonths,
+    maturityDate,
+    expectedRateBps,
+    compoundingFrequency,
+    payoutFrequency,
+    riskLevel,
+    details,
     status,
     valuations,
   ];

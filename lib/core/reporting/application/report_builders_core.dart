@@ -1783,30 +1783,31 @@ class ReportBuildersCore {
             ReportTableData(
               headers: const [
                 'Name',
-                'Group',
+                'Account Type',
+                'Provider',
                 'Curr',
                 'Invested',
                 'Current',
                 'Gain/Loss',
                 'ROI',
-                'Source',
               ],
               alignments: const [
                 ReportColumnAlign.left,
                 ReportColumnAlign.left,
+                ReportColumnAlign.left,
                 ReportColumnAlign.center,
                 ReportColumnAlign.right,
                 ReportColumnAlign.right,
                 ReportColumnAlign.right,
                 ReportColumnAlign.right,
-                ReportColumnAlign.center,
               ],
               isLongLedger: true,
               rows: [
                 for (final p in c.invPerformances)
                   [
                     p.investment.name,
-                    p.investment.groupType.label,
+                    p.investment.effectiveAccountType.label,
+                    p.investment.institution ?? '-',
                     p.investment.currencyCode,
                     p.invested.format(),
                     p.currentValue?.format() ?? 'N/A',
@@ -1814,24 +1815,95 @@ class ReportBuildersCore {
                     p.roiPercent == null
                         ? 'N/A'
                         : '${p.roiPercent!.toFixed(2)}%',
-                    p.valuationSource?.label ?? 'None',
                   ],
               ],
             ),
           ],
         ),
+        if (c.invPerformances.isNotEmpty)
+          ReportSection(
+            key: 'inv_terms_details',
+            title: 'Investment Terms, Cost Basis & Account Details',
+            allowSplit: true,
+            tables: [
+              ReportTableData(
+                headers: const [
+                  'Holding',
+                  'Country / Ref',
+                  'Cost Basis',
+                  'Risk / Maturity',
+                  'Projected Maturity',
+                  'Details',
+                ],
+                alignments: const [
+                  ReportColumnAlign.left,
+                  ReportColumnAlign.left,
+                  ReportColumnAlign.right,
+                  ReportColumnAlign.left,
+                  ReportColumnAlign.right,
+                  ReportColumnAlign.left,
+                ],
+                columnFlex: const [1.1, 1.0, 0.9, 1.0, 1.0, 1.5],
+                isLongLedger: true,
+                rows: [
+                  for (final p in c.invPerformances)
+                    () {
+                      final inv = p.investment;
+                      final bd =
+                          FinancialEngine.calculateInvestmentEntityBreakdown(
+                            inv,
+                          );
+                      final countryRef = [
+                        if (inv.countryName != null) inv.countryName!,
+                        if (inv.accountNumber != null) inv.accountNumber!,
+                      ].join(' • ');
+                      final riskMat = [
+                        inv.riskLevel.label,
+                        if (inv.maturityDate != null)
+                          'Mat ${c.fmtDate(inv.maturityDate!)}',
+                      ].join(' • ');
+                      final detailParts = <String>[
+                        if (inv.units != null && inv.units! > 0)
+                          'Units: ${inv.units}',
+                        if (bd.breakEvenUnitPrice != null)
+                          'Avg: ${bd.breakEvenUnitPrice!.toStringAsFixed(2)}',
+                        if (bd.cagrPercent != null)
+                          'CAGR: ${bd.cagrPercent!.toStringAsFixed(2)}%',
+                        if (bd.estimatedTaxDeduction != null)
+                          'Tax Ded: ${bd.estimatedTaxDeduction!.format()}',
+                        if (inv.details != null && !inv.details!.isEmpty)
+                          inv.details!.toSummary(),
+                      ];
+                      return [
+                        inv.name,
+                        countryRef.isEmpty ? '-' : countryRef,
+                        bd.costBasis.format(),
+                        riskMat,
+                        bd.projectedMaturityValue?.format() ?? '—',
+                        detailParts.isEmpty ? '-' : detailParts.join(' • '),
+                      ];
+                    }(),
+                ],
+              ),
+            ],
+          ),
       ],
       verificationNotes: const [
         'ROI = ((Current Value - Invested Amount) / Invested Amount) × 100, computed only when real valuations exist.',
-        'Investment valuations are separated strictly from available cash & bank balances.',
+        'Projected maturity values use compounding formulas strictly labeled as estimates and are never stored as market valuations.',
+        'Investment valuations and charitable contributions are separated strictly from available cash & bank balances.',
       ],
       csvHeaders: const [
         'Name',
         'Group',
+        'AccountType',
+        'Provider',
+        'Country',
         'Currency',
         'Invested',
         'CurrentValue',
         'ROI%',
+        'RiskLevel',
         'Source',
       ],
       csvRows: [
@@ -1839,11 +1911,15 @@ class ReportBuildersCore {
           [
             p.investment.name,
             p.investment.groupType.label,
+            p.investment.effectiveAccountType.label,
+            p.investment.institution ?? '',
+            p.investment.countryName ?? '',
             p.investment.currencyCode,
             p.invested.toPlainString(),
             p.currentValue?.toPlainString() ?? '',
             p.roiPercent?.toFixed(2) ?? '',
-            p.valuationSource?.label ?? 'None',
+            p.investment.riskLevel.label,
+            p.valuationSource?.label ?? '',
           ],
       ],
     );

@@ -10,7 +10,7 @@ import '../logging/app_logger.dart';
 class AppDatabase {
   AppDatabase._(this.db, this.pathLabel, this.schemaVersion);
 
-  static const int currentSchemaVersion = 2;
+  static const int currentSchemaVersion = 3;
   static const String _dbFileName = 'smart_money.db';
 
   final Database db;
@@ -89,6 +89,9 @@ class AppDatabase {
         case 2:
           await _migrateV1ToV2(db);
           break;
+        case 3:
+          await _migrateV2ToV3(db);
+          break;
         default:
           throw StateError('Unknown database migration version: $v');
       }
@@ -109,6 +112,32 @@ class AppDatabase {
     await addCol('rate_basis', "TEXT NOT NULL DEFAULT 'annual'");
     await addCol('stated_rate_bps', 'INTEGER');
     await addCol('collateral_json', 'TEXT');
+  }
+
+  static Future<void> _migrateV2ToV3(Database db) async {
+    final info = await db.rawQuery('PRAGMA table_info(investments)');
+    final cols = {for (final r in info) r['name'] as String};
+    Future<void> addCol(String name, String def) async {
+      if (!cols.contains(name)) {
+        await db.execute('ALTER TABLE investments ADD COLUMN $name $def');
+      }
+    }
+
+    await addCol('account_type', "TEXT NOT NULL DEFAULT 'other'");
+    await addCol('institution', 'TEXT');
+    await addCol('account_number', 'TEXT');
+    await addCol('country_name', 'TEXT');
+    await addCol('fees_minor', 'TEXT');
+    await addCol('units', 'REAL');
+    await addCol('unit_price_minor', 'TEXT');
+    await addCol('start_date', 'TEXT');
+    await addCol('tenure_months', 'INTEGER');
+    await addCol('maturity_date', 'TEXT');
+    await addCol('expected_rate_bps', 'INTEGER');
+    await addCol('compounding_frequency', "TEXT NOT NULL DEFAULT 'quarterly'");
+    await addCol('payout_frequency', "TEXT NOT NULL DEFAULT 'at_maturity'");
+    await addCol('risk_level', "TEXT NOT NULL DEFAULT 'moderate'");
+    await addCol('details_json', 'TEXT');
   }
 
   static Future<void> _createSchemaV1(Database db) async {
@@ -341,11 +370,26 @@ class AppDatabase {
         id TEXT PRIMARY KEY,
         name TEXT NOT NULL,
         group_type TEXT NOT NULL,
+        account_type TEXT NOT NULL DEFAULT 'other',
+        institution TEXT,
+        account_number TEXT,
+        country_name TEXT,
         account_id TEXT REFERENCES accounts(id) ON DELETE SET NULL,
         person_id TEXT REFERENCES people(id) ON DELETE SET NULL,
         household_id TEXT REFERENCES households(id) ON DELETE SET NULL,
         currency_code TEXT NOT NULL REFERENCES currencies(code),
         invested_minor TEXT NOT NULL,
+        fees_minor TEXT,
+        units REAL,
+        unit_price_minor TEXT,
+        start_date TEXT,
+        tenure_months INTEGER,
+        maturity_date TEXT,
+        expected_rate_bps INTEGER,
+        compounding_frequency TEXT NOT NULL DEFAULT 'quarterly',
+        payout_frequency TEXT NOT NULL DEFAULT 'at_maturity',
+        risk_level TEXT NOT NULL DEFAULT 'moderate',
+        details_json TEXT,
         notes TEXT,
         status TEXT NOT NULL DEFAULT 'active',
         created_at TEXT NOT NULL,

@@ -21,6 +21,7 @@ class InvestmentDetailPage extends ConsumerWidget {
     final snapAsync = ref.watch(financialSnapshotProvider);
     final tokens = SmartMoneyTokens.of(context);
     final dateFmt = ref.watch(dateFormatProvider);
+    final df = DateFormat(dateFmt);
 
     return GradientScaffoldBody(
       child: Scaffold(
@@ -61,7 +62,7 @@ class InvestmentDetailPage extends ConsumerWidget {
                           size: 20,
                         ),
                         onPressed: () =>
-                            _editInvestmentDialog(context, ref, inv),
+                            context.push('/forms/investment?editId=${inv.id}'),
                       ),
                     ],
                   );
@@ -88,14 +89,67 @@ class InvestmentDetailPage extends ConsumerWidget {
               );
             }
             final perf = FinancialEngine.calculateInvestmentPerformance(inv);
+            final bd = FinancialEngine.calculateInvestmentEntityBreakdown(inv);
             final roiColor = perf.roiPercent == null
                 ? tokens.textSecondary
                 : (perf.roiPercent!.isNegative
                       ? tokens.expense
                       : tokens.income);
 
+            final ownerName = inv.personId == null
+                ? null
+                : snap.people
+                      .where((p) => p.id == inv.personId)
+                      .firstOrNull
+                      ?.name;
+            final houseName = inv.householdId == null
+                ? null
+                : snap.households
+                      .where((h) => h.id == inv.householdId)
+                      .firstOrNull
+                      ?.name;
+
+            final metaRows = <(String, String)>[
+              ('Account Type', inv.effectiveAccountType.label),
+              ('Category', inv.groupType.label),
+              if (inv.institution != null) ('Provider', inv.institution!),
+              if (inv.accountNumber != null)
+                ('Account / Ref #', inv.accountNumber!),
+              if (inv.countryName != null) ('Country', inv.countryName!),
+              ('Risk Level', inv.riskLevel.label),
+              if (ownerName != null) ('Owner', ownerName),
+              if (houseName != null) ('Family / Household', houseName),
+              if (inv.startDate != null)
+                ('Start Date', df.format(inv.startDate!.toLocal())),
+              if (inv.tenureMonths != null && inv.tenureMonths! > 0)
+                ('Tenure / Lock-in', '${inv.tenureMonths} months'),
+              if (inv.maturityDate != null)
+                ('Maturity Date', df.format(inv.maturityDate!.toLocal())),
+              if (inv.expectedRateBps != null && inv.expectedRateBps! > 0)
+                (
+                  'Expected Rate (Projected)',
+                  '${(inv.expectedRateBps! / 100.0).toStringAsFixed(2)}% p.a. (${inv.compoundingFrequency.label})',
+                ),
+              if (!inv.isCharity)
+                ('Payout Frequency', inv.payoutFrequency.label),
+              if (inv.fees != null && inv.fees!.isPositive)
+                ('Fees / Charges', inv.fees!.format()),
+              if (inv.units != null && inv.units! > 0)
+                (
+                  'Units / Quantity',
+                  '${inv.units!.toStringAsFixed(inv.units! == inv.units!.roundToDouble() ? 0 : 4)}${inv.details?.unitLabel != null ? ' ${inv.details!.unitLabel}' : ''}',
+                ),
+              if (bd.breakEvenUnitPrice != null)
+                (
+                  'Break-even / Avg Price',
+                  '${CurrencyCatalog.symbolOf(inv.currencyCode)}${bd.breakEvenUnitPrice!.toStringAsFixed(4)}',
+                ),
+            ];
+
+            final detailRows = inv.details?.detailRows() ?? const [];
+
             return ListView(
-              padding: const EdgeInsets.all(10),
+              padding: const EdgeInsets.fromLTRB(10, 8, 10, 24),
               children: [
                 CompactPanel(
                   useSelectedGradient: true,
@@ -126,18 +180,30 @@ class InvestmentDetailPage extends ConsumerWidget {
                         ],
                       ),
                       Text(
-                        inv.groupType.label,
+                        '${inv.effectiveAccountType.label} • ${inv.groupType.label}',
                         style: TextStyle(
                           fontSize: 11.5,
                           color: tokens.textSecondary,
                         ),
                       ),
-                      if (inv.notes != null)
+                      if (inv.institution != null)
                         Text(
-                          inv.notes!,
+                          inv.institution!,
                           style: TextStyle(
-                            fontSize: 10.5,
-                            color: tokens.textSecondary,
+                            fontSize: 11,
+                            fontWeight: FontWeight.w600,
+                            color: tokens.primary,
+                          ),
+                        ),
+                      if (inv.notes != null)
+                        Padding(
+                          padding: const EdgeInsets.only(top: 3),
+                          child: Text(
+                            inv.notes!,
+                            style: TextStyle(
+                              fontSize: 10.5,
+                              color: tokens.textSecondary,
+                            ),
                           ),
                         ),
                       const SizedBox(height: 10),
@@ -145,8 +211,11 @@ class InvestmentDetailPage extends ConsumerWidget {
                         children: [
                           Expanded(
                             child: SummaryMetricTile(
-                              label: 'Invested',
+                              label: inv.isCharity ? 'Donated' : 'Invested',
                               value: perf.invested.format(),
+                              subValue: bd.fees.isPositive
+                                  ? 'Cost ${bd.costBasis.format()}'
+                                  : null,
                             ),
                           ),
                           const SizedBox(width: 6),
@@ -161,12 +230,16 @@ class InvestmentDetailPage extends ConsumerWidget {
                           const SizedBox(width: 6),
                           Expanded(
                             child: SummaryMetricTile(
-                              label: 'ROI',
+                              label: bd.cagrPercent != null
+                                  ? 'ROI / CAGR'
+                                  : 'ROI',
                               value: perf.roiPercent == null
                                   ? '—'
                                   : '${perf.roiPercent!.isNegative ? '' : '+'}${perf.roiPercent!.toFixed(2)}%',
                               valueColor: roiColor,
-                              subValue: perf.gainLoss?.format(showSign: true),
+                              subValue: bd.cagrPercent != null
+                                  ? 'CAGR ${bd.cagrPercent! >= 0 ? '+' : ''}${bd.cagrPercent!.toStringAsFixed(2)}%'
+                                  : perf.gainLoss?.format(showSign: true),
                             ),
                           ),
                         ],
@@ -180,6 +253,17 @@ class InvestmentDetailPage extends ConsumerWidget {
                             icon: Icons.history,
                           ),
                         ),
+                      if (inv.isCharity)
+                        Padding(
+                          padding: const EdgeInsets.only(top: 6),
+                          child: StatusBadge(
+                            label: bd.estimatedTaxDeduction != null
+                                ? 'Excluded from Net Worth • Est. tax deduction ${bd.estimatedTaxDeduction!.format()}'
+                                : 'Excluded from Net Worth assets',
+                            color: tokens.primary,
+                            icon: Icons.volunteer_activism_outlined,
+                          ),
+                        ),
                       const SizedBox(height: 10),
                       Wrap(
                         spacing: 6,
@@ -190,6 +274,13 @@ class InvestmentDetailPage extends ConsumerWidget {
                                 _addValuationDialog(context, ref, inv),
                             icon: const Icon(Icons.update, size: 16),
                             label: const Text('Record Valuation'),
+                          ),
+                          OutlinedButton.icon(
+                            onPressed: () => context.push(
+                              '/forms/investment?editId=${inv.id}',
+                            ),
+                            icon: const Icon(Icons.edit_outlined, size: 15),
+                            label: const Text('Edit Details'),
                           ),
                           OutlinedButton.icon(
                             onPressed: () async {
@@ -230,6 +321,91 @@ class InvestmentDetailPage extends ConsumerWidget {
                     ],
                   ),
                 ),
+
+                // Projected Maturity / Return (strictly labeled projected)
+                if (bd.projectedMaturityValue != null) ...[
+                  CompactSectionHeader(
+                    title: 'Projected Estimate (Not Market Value)',
+                    trailing: StatusBadge(
+                      label: 'PROJECTED',
+                      color: tokens.warning,
+                      icon: Icons.auto_graph,
+                    ),
+                  ),
+                  CompactPanel(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        _kvRow(
+                          'Projected Total Contributed',
+                          bd.projectedTotalContributed!.format(),
+                          tokens,
+                        ),
+                        _kvRow(
+                          'Projected Maturity Value',
+                          bd.projectedMaturityValue!.format(),
+                          tokens,
+                          valueColor: tokens.income,
+                        ),
+                        _kvRow(
+                          'Projected Return / Interest',
+                          bd.projectedInterestOrReturn!.format(showSign: true),
+                          tokens,
+                          valueColor: tokens.income,
+                        ),
+                        if (bd.projectedTaxWithheld != null) ...[
+                          _kvRow(
+                            'Est. TDS / Tax Withheld',
+                            '-${bd.projectedTaxWithheld!.format()}',
+                            tokens,
+                            valueColor: tokens.expense,
+                          ),
+                          _kvRow(
+                            'Projected After-Tax Return',
+                            bd.projectedAfterTaxReturn!.format(showSign: true),
+                            tokens,
+                            valueColor: tokens.income,
+                          ),
+                        ],
+                        const SizedBox(height: 4),
+                        Text(
+                          bd.formulaLabel,
+                          style: TextStyle(
+                            fontSize: 10,
+                            fontStyle: FontStyle.italic,
+                            color: tokens.textSecondary,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+
+                // Account & Terms Metadata
+                const CompactSectionHeader(title: 'Account & Holding Terms'),
+                CompactPanel(
+                  child: Column(
+                    children: [
+                      for (final r in metaRows) _kvRow(r.$1, r.$2, tokens),
+                    ],
+                  ),
+                ),
+
+                // Account-Type Specific Details
+                if (detailRows.isNotEmpty) ...[
+                  CompactSectionHeader(
+                    title: '${inv.effectiveAccountType.label} Specifics',
+                  ),
+                  CompactPanel(
+                    child: Column(
+                      children: [
+                        for (final r in detailRows) _kvRow(r.$1, r.$2, tokens),
+                      ],
+                    ),
+                  ),
+                ],
+
+                // Valuation History
                 CompactSectionHeader(
                   title: 'Valuation History (${inv.valuations.length})',
                 ),
@@ -259,7 +435,7 @@ class InvestmentDetailPage extends ConsumerWidget {
                             ),
                           ),
                           subtitle: Text(
-                            '${v.source.label} • ${DateFormat(dateFmt).format(v.valuedAt.toLocal())}${v.notes != null ? ' • ${v.notes}' : ''}',
+                            '${v.source.label} • ${df.format(v.valuedAt.toLocal())}${v.notes != null ? ' • ${v.notes}' : ''}',
                             style: const TextStyle(fontSize: 10.5),
                           ),
                         );
@@ -274,113 +450,38 @@ class InvestmentDetailPage extends ConsumerWidget {
     );
   }
 
-  Future<void> _editInvestmentDialog(
-    BuildContext context,
-    WidgetRef ref,
-    InvestmentEntity inv,
-  ) async {
-    final nameCtrl = TextEditingController(text: inv.name);
-    final investedCtrl = TextEditingController(
-      text: inv.investedAmount.toPlainString(),
-    );
-    final notesCtrl = TextEditingController(text: inv.notes ?? '');
-    var group = inv.groupType;
-    String? error;
-
-    await showDialog<void>(
-      context: context,
-      builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setState) => AlertDialog(
-          title: const Text(
-            'Edit Investment',
-            style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700),
+  Widget _kvRow(
+    String label,
+    String value,
+    SmartMoneyTokens tokens, {
+    Color? valueColor,
+  }) => Padding(
+    padding: const EdgeInsets.symmetric(vertical: 2.5),
+    child: Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Expanded(
+          flex: 2,
+          child: Text(
+            label,
+            style: TextStyle(fontSize: 11.5, color: tokens.textSecondary),
           ),
-          content: SingleChildScrollView(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                TextField(
-                  controller: nameCtrl,
-                  decoration: InputDecoration(
-                    labelText: 'Name *',
-                    errorText: error,
-                  ),
-                ),
-                const SizedBox(height: 8),
-                DropdownButtonFormField<InvestmentGroup>(
-                  initialValue: group,
-                  decoration: const InputDecoration(labelText: 'Grouping'),
-                  items: InvestmentGroup.values
-                      .map(
-                        (g) => DropdownMenuItem(value: g, child: Text(g.label)),
-                      )
-                      .toList(),
-                  onChanged: (v) => setState(() => group = v ?? group),
-                ),
-                const SizedBox(height: 8),
-                TextField(
-                  controller: investedCtrl,
-                  keyboardType: const TextInputType.numberWithOptions(
-                    decimal: true,
-                  ),
-                  decoration: InputDecoration(
-                    labelText: 'Invested principal (${inv.currencyCode}) *',
-                  ),
-                ),
-                const SizedBox(height: 8),
-                TextField(
-                  controller: notesCtrl,
-                  decoration: const InputDecoration(labelText: 'Notes'),
-                ),
-              ],
-            ),
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(ctx),
-              child: const Text('Cancel'),
-            ),
-            FilledButton(
-              onPressed: () async {
-                final m = Money.tryParse(investedCtrl.text, inv.currencyCode);
-                if (m == null || m.isNegative) {
-                  setState(() => error = 'Enter a valid invested amount.');
-                  return;
-                }
-                final res = await ref
-                    .read(smartMoneyRepositoryProvider)
-                    .saveInvestment(
-                      id: inv.id,
-                      name: nameCtrl.text,
-                      groupType: group,
-                      accountId: inv.accountId,
-                      personId: inv.personId,
-                      householdId: inv.householdId,
-                      currencyCode: inv.currencyCode,
-                      investedAmount: m,
-                      notes: notesCtrl.text,
-                    );
-                if (!ctx.mounted) return;
-                res.fold(
-                  onSuccess: (_) async {
-                    await ref
-                        .read(financialSnapshotProvider.notifier)
-                        .refresh();
-                    if (ctx.mounted) Navigator.pop(ctx);
-                  },
-                  onFailure: (f) => setState(() => error = f.message),
-                );
-              },
-              child: const Text('Save'),
-            ),
-          ],
         ),
-      ),
-    );
-    nameCtrl.dispose();
-    investedCtrl.dispose();
-    notesCtrl.dispose();
-  }
+        Expanded(
+          flex: 3,
+          child: Text(
+            value,
+            textAlign: TextAlign.right,
+            style: TextStyle(
+              fontSize: 12,
+              fontWeight: FontWeight.w600,
+              color: valueColor ?? tokens.textPrimary,
+            ),
+          ),
+        ),
+      ],
+    ),
+  );
 
   Future<void> _addValuationDialog(
     BuildContext context,
