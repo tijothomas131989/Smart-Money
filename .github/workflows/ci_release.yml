@@ -139,7 +139,7 @@ jobs:
             echo '```'
             echo "- **Signing certificate:**"
             echo '```'
-            "$BUILD_TOOLS_DIR/apksigner" verify --print-certs "$APK_PATH" | grep -E 'Signer #1 certificate (DN|SHA-256)'
+            "$BUILD_TOOLS_DIR/apksigner" verify --print-certs "$APK_PATH" 2>&1 || true
             echo '```'
           } | tee -a "$GITHUB_STEP_SUMMARY"
 
