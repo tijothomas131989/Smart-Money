@@ -92,13 +92,41 @@ class MonthlyFlowBucket {
     required this.sortKey,
     required this.incomeMinor,
     required this.expenseMinor,
+    this.fullLabel,
   });
 
   final String label;
+  final String? fullLabel;
   final DateTime sortKey;
   final BigInt incomeMinor;
   final BigInt expenseMinor;
   BigInt get netMinor => incomeMinor - expenseMinor;
+  String get displayFullLabel => fullLabel ?? label;
+}
+
+class AdaptiveFlowSeries {
+  const AdaptiveFlowSeries({
+    required this.buckets,
+    required this.granularityLabel,
+    required this.unitLabel,
+    required this.avgLabel,
+    required this.stepDays,
+    required this.totalDays,
+  });
+
+  final List<MonthlyFlowBucket> buckets;
+
+  /// Human-readable granularity, e.g. '2-Hourly', 'Daily', 'Every 2 days', 'Weekly', 'Biweekly', 'Monthly'.
+  final String granularityLabel;
+
+  /// Singular unit label, e.g. '2-hour block', 'day', '2-day period', 'week', 'month'.
+  final String unitLabel;
+
+  /// Short average denominator label, e.g. '2h', 'day', '2d', 'wk', '2wk', 'mo'.
+  final String avgLabel;
+
+  final int stepDays;
+  final int totalDays;
 }
 
 class AutoBudgetRow {
@@ -618,12 +646,310 @@ class IntelligenceEngine {
         .map(
           (v) => MonthlyFlowBucket(
             label: '${shortMonths[v.key.month]} ${v.key.year % 100}',
+            fullLabel: '${shortMonths[v.key.month]} ${v.key.year}',
             sortKey: v.key,
             incomeMinor: v.inc,
             expenseMinor: v.exp,
           ),
         )
         .toList();
+  }
+
+  /// Generates contiguous, gap-free chronological buckets automatically scaled
+  /// to the selected date range:
+  /// - 1 day: 2-hour blocks (12 pts)
+  /// - 2..31 days (e.g. 1 month): every single day (step = 1d)
+  /// - 32..62 days (e.g. 2 months): every 2 days (step = 2d)
+  /// - 63..120 days (~3-4 months): every 3-4 days
+  /// - 121..210 days (~4-7 months): weekly (step = 7d)
+  /// - 211..366 days (~1 year): biweekly (step = 14d)
+  /// - 367..1460 days (1-4 years): monthly (all months filled)
+  /// - > 1460 days (> 4 years): yearly
+  static AdaptiveFlowSeries buildAdaptiveBuckets({
+    required List<TransactionEntity> transactions,
+    required String currencyCode,
+    DateTime? startDate,
+    DateTime? endDate,
+  }) {
+    const shortMonths = [
+      '',
+      'Jan',
+      'Feb',
+      'Mar',
+      'Apr',
+      'May',
+      'Jun',
+      'Jul',
+      'Aug',
+      'Sep',
+      'Oct',
+      'Nov',
+      'Dec',
+    ];
+
+    final relevant = transactions
+        .where(
+          (tx) =>
+              !tx.isReversed &&
+              tx.amount.currencyCode == currencyCode &&
+              (tx.countsAsIncome || tx.countsAsExpense),
+        )
+        .toList();
+
+    DateTime? rangeStart = startDate == null
+        ? null
+        : DateTime(startDate.year, startDate.month, startDate.day);
+    DateTime? rangeEnd = endDate == null
+        ? null
+        : DateTime(endDate.year, endDate.month, endDate.day);
+
+    if (rangeStart == null || rangeEnd == null) {
+      if (relevant.isEmpty) {
+        return const AdaptiveFlowSeries(
+          buckets: [],
+          granularityLabel: 'Daily',
+          unitLabel: 'day',
+          avgLabel: 'day',
+          stepDays: 1,
+          totalDays: 0,
+        );
+      }
+      final dates = relevant.map((t) {
+        final d = t.occurredAt.toLocal();
+        return DateTime(d.year, d.month, d.day);
+      }).toList()..sort();
+      rangeStart ??= dates.first;
+      rangeEnd ??= dates.last;
+    }
+
+    if (rangeEnd.isBefore(rangeStart)) {
+      final tmp = rangeStart;
+      rangeStart = rangeEnd;
+      rangeEnd = tmp;
+    }
+
+    final totalDays = rangeEnd.difference(rangeStart).inDays + 1;
+
+    // Case A: Single day -> 12 2-hour buckets
+    if (totalDays <= 1) {
+      final inc = List<BigInt>.filled(12, BigInt.zero);
+      final exp = List<BigInt>.filled(12, BigInt.zero);
+      for (final tx in relevant) {
+        final dt = tx.occurredAt.toLocal();
+        if (dt.year != rangeStart.year ||
+            dt.month != rangeStart.month ||
+            dt.day != rangeStart.day) {
+          continue;
+        }
+        final slot = (dt.hour ~/ 2).clamp(0, 11);
+        if (tx.countsAsIncome) inc[slot] += tx.amount.minorUnits;
+        if (tx.countsAsExpense) exp[slot] += tx.amount.minorUnits;
+      }
+      final dayStr =
+          '${rangeStart.day} ${shortMonths[rangeStart.month]} ${rangeStart.year}';
+      final buckets = [
+        for (var i = 0; i < 12; i++)
+          MonthlyFlowBucket(
+            label: '${(i * 2).toString().padLeft(2, '0')}h',
+            fullLabel:
+                '${(i * 2).toString().padLeft(2, '0')}:00–${(i * 2 + 1).toString().padLeft(2, '0')}:59 • $dayStr',
+            sortKey: DateTime(
+              rangeStart.year,
+              rangeStart.month,
+              rangeStart.day,
+              i * 2,
+            ),
+            incomeMinor: inc[i],
+            expenseMinor: exp[i],
+          ),
+      ];
+      return AdaptiveFlowSeries(
+        buckets: buckets,
+        granularityLabel: '2-Hourly',
+        unitLabel: '2-hour block',
+        avgLabel: '2h',
+        stepDays: 1,
+        totalDays: 1,
+      );
+    }
+
+    // Case B: Day-stepped buckets up to 366 days
+    if (totalDays <= 366) {
+      final int stepDays;
+      final String granLabel;
+      final String unitLabel;
+      final String avgLabel;
+
+      if (totalDays <= 31) {
+        stepDays = 1;
+        granLabel = 'Daily';
+        unitLabel = 'day';
+        avgLabel = 'day';
+      } else if (totalDays <= 62) {
+        stepDays = 2;
+        granLabel = 'Every 2 days';
+        unitLabel = '2-day period';
+        avgLabel = '2d';
+      } else if (totalDays <= 120) {
+        stepDays = (totalDays / 30).ceil();
+        granLabel = 'Every $stepDays days';
+        unitLabel = '$stepDays-day period';
+        avgLabel = '${stepDays}d';
+      } else if (totalDays <= 210) {
+        stepDays = 7;
+        granLabel = 'Weekly';
+        unitLabel = 'week';
+        avgLabel = 'wk';
+      } else {
+        stepDays = 14;
+        granLabel = 'Biweekly';
+        unitLabel = '2-week period';
+        avgLabel = '2wk';
+      }
+
+      final bucketCount = (totalDays / stepDays).ceil();
+      final inc = List<BigInt>.filled(bucketCount, BigInt.zero);
+      final exp = List<BigInt>.filled(bucketCount, BigInt.zero);
+
+      for (final tx in relevant) {
+        final d = tx.occurredAt.toLocal();
+        final dayOnly = DateTime(d.year, d.month, d.day);
+        final offset = dayOnly.difference(rangeStart).inDays;
+        if (offset < 0 || offset >= totalDays) continue;
+        final idx = (offset ~/ stepDays).clamp(0, bucketCount - 1);
+        if (tx.countsAsIncome) inc[idx] += tx.amount.minorUnits;
+        if (tx.countsAsExpense) exp[idx] += tx.amount.minorUnits;
+      }
+
+      final singleMonth =
+          rangeStart.year == rangeEnd.year &&
+          rangeStart.month == rangeEnd.month;
+      final buckets = <MonthlyFlowBucket>[];
+      for (var i = 0; i < bucketCount; i++) {
+        final bStart = DateTime(
+          rangeStart.year,
+          rangeStart.month,
+          rangeStart.day + (i * stepDays),
+        );
+        final rawEnd = DateTime(
+          bStart.year,
+          bStart.month,
+          bStart.day + stepDays - 1,
+        );
+        final bEnd = rawEnd.isAfter(rangeEnd) ? rangeEnd : rawEnd;
+
+        final String label;
+        final String fullLabel;
+        if (stepDays == 1) {
+          label = singleMonth
+              ? '${bStart.day}'
+              : '${bStart.day} ${shortMonths[bStart.month]}';
+          fullLabel =
+              '${bStart.day} ${shortMonths[bStart.month]} ${bStart.year}';
+        } else {
+          label = '${bStart.day} ${shortMonths[bStart.month]}';
+          fullLabel = bStart == bEnd
+              ? '${bStart.day} ${shortMonths[bStart.month]} ${bStart.year}'
+              : (bStart.month == bEnd.month && bStart.year == bEnd.year
+                    ? '${bStart.day}–${bEnd.day} ${shortMonths[bStart.month]} ${bStart.year}'
+                    : '${bStart.day} ${shortMonths[bStart.month]}–${bEnd.day} ${shortMonths[bEnd.month]} ${bEnd.year}');
+        }
+
+        buckets.add(
+          MonthlyFlowBucket(
+            label: label,
+            fullLabel: fullLabel,
+            sortKey: bStart,
+            incomeMinor: inc[i],
+            expenseMinor: exp[i],
+          ),
+        );
+      }
+
+      return AdaptiveFlowSeries(
+        buckets: buckets,
+        granularityLabel: granLabel,
+        unitLabel: unitLabel,
+        avgLabel: avgLabel,
+        stepDays: stepDays,
+        totalDays: totalDays,
+      );
+    }
+
+    // Case C: Multi-year (1 to 4 years) -> Contiguous calendar months
+    if (totalDays <= 1460) {
+      final startM = DateTime(rangeStart.year, rangeStart.month, 1);
+      final endM = DateTime(rangeEnd.year, rangeEnd.month, 1);
+      final months = <DateTime>[];
+      var cursor = startM;
+      while (!cursor.isAfter(endM)) {
+        months.add(cursor);
+        cursor = DateTime(cursor.year, cursor.month + 1, 1);
+      }
+      final inc = List<BigInt>.filled(months.length, BigInt.zero);
+      final exp = List<BigInt>.filled(months.length, BigInt.zero);
+      final idxByKey = <String, int>{
+        for (var i = 0; i < months.length; i++)
+          '${months[i].year}-${months[i].month}': i,
+      };
+      for (final tx in relevant) {
+        final d = tx.occurredAt.toLocal();
+        final idx = idxByKey['${d.year}-${d.month}'];
+        if (idx == null) continue;
+        if (tx.countsAsIncome) inc[idx] += tx.amount.minorUnits;
+        if (tx.countsAsExpense) exp[idx] += tx.amount.minorUnits;
+      }
+      final buckets = [
+        for (var i = 0; i < months.length; i++)
+          MonthlyFlowBucket(
+            label: '${shortMonths[months[i].month]} ${months[i].year % 100}',
+            fullLabel: '${shortMonths[months[i].month]} ${months[i].year}',
+            sortKey: months[i],
+            incomeMinor: inc[i],
+            expenseMinor: exp[i],
+          ),
+      ];
+      return AdaptiveFlowSeries(
+        buckets: buckets,
+        granularityLabel: 'Monthly',
+        unitLabel: 'month',
+        avgLabel: 'mo',
+        stepDays: 30,
+        totalDays: totalDays,
+      );
+    }
+
+    // Case D: > 4 years -> Yearly buckets
+    final years = <int>[
+      for (var y = rangeStart.year; y <= rangeEnd.year; y++) y,
+    ];
+    final inc = List<BigInt>.filled(years.length, BigInt.zero);
+    final exp = List<BigInt>.filled(years.length, BigInt.zero);
+    for (final tx in relevant) {
+      final y = tx.occurredAt.toLocal().year;
+      final idx = y - rangeStart.year;
+      if (idx < 0 || idx >= years.length) continue;
+      if (tx.countsAsIncome) inc[idx] += tx.amount.minorUnits;
+      if (tx.countsAsExpense) exp[idx] += tx.amount.minorUnits;
+    }
+    final buckets = [
+      for (var i = 0; i < years.length; i++)
+        MonthlyFlowBucket(
+          label: '${years[i]}',
+          fullLabel: 'Year ${years[i]}',
+          sortKey: DateTime(years[i], 1, 1),
+          incomeMinor: inc[i],
+          expenseMinor: exp[i],
+        ),
+    ];
+    return AdaptiveFlowSeries(
+      buckets: buckets,
+      granularityLabel: 'Yearly',
+      unitLabel: 'year',
+      avgLabel: 'yr',
+      stepDays: 365,
+      totalDays: totalDays,
+    );
   }
 
   /// Auto-generates monthly budget targets from the user's real historical spending.

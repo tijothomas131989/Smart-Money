@@ -930,10 +930,15 @@ class ReportBuildersExtended {
   // ---------------------------------------------------------------------------
   static CoreReportOutput buildSavingsCashFlow(ReportContext c) {
     final cf = c.cashFlow;
-    final buckets = IntelligenceEngine.buildMonthlyBuckets(
+    final flowSeries = IntelligenceEngine.buildAdaptiveBuckets(
       transactions: c.periodTransactions,
       currencyCode: c.reporting,
+      startDate: c.request.period.dayCount <= 3650
+          ? c.request.period.start
+          : null,
+      endDate: c.request.period.dayCount <= 3650 ? c.request.period.end : null,
     );
+    final buckets = flowSeries.buckets;
     final incM = cf.income.minorUnits;
     final expM = cf.expense.minorUnits;
     final netM = cf.netFlow.minorUnits;
@@ -943,8 +948,8 @@ class ReportBuildersExtended {
     final expToInc = incM > BigInt.zero
         ? (expM.toDouble() / incM.toDouble()) * 100
         : null;
-    final posMonths = buckets.where((b) => b.netMinor >= BigInt.zero).length;
-    final negMonths = buckets.where((b) => b.netMinor < BigInt.zero).length;
+    final posBuckets = buckets.where((b) => b.netMinor >= BigInt.zero).length;
+    final negBuckets = buckets.where((b) => b.netMinor < BigInt.zero).length;
 
     return CoreReportOutput(
       headlines: [
@@ -971,20 +976,21 @@ class ReportBuildersExtended {
           tone: ReportMetricTone.warning,
         ),
         ReportMetric(
-          label: 'Positive / Negative Months',
-          value: '$posMonths / $negMonths',
+          label: 'Positive / Negative (${flowSeries.avgLabel})',
+          value: '$posBuckets / $negBuckets',
           tone: ReportMetricTone.info,
         ),
       ],
       sections: [
         ReportSection(
           key: 'savings_trend',
-          title: 'Monthly Cash-Flow & Cumulative Savings Trend',
+          title:
+              '${flowSeries.granularityLabel} Cash-Flow & Cumulative Savings Trend',
           pairChartsInRow: true,
           charts: [
             ReportChartData(
               kind: ReportChartKind.groupedBar,
-              title: 'Income vs Spending by Month',
+              title: 'Income vs Spending (${flowSeries.granularityLabel})',
               unitLabel: c.reporting,
               primarySeriesLabel: 'Income',
               secondarySeriesLabel: 'Expenses',
@@ -1029,7 +1035,7 @@ class ReportBuildersExtended {
           tables: [
             ReportTableData(
               headers: const [
-                'Month',
+                'Period',
                 'Income',
                 'Expenses',
                 'Net Savings',
@@ -1045,7 +1051,7 @@ class ReportBuildersExtended {
               rows: [
                 for (final b in buckets)
                   [
-                    b.label,
+                    b.displayFullLabel,
                     Money.fromMinor(b.incomeMinor, c.reporting).format(),
                     Money.fromMinor(b.expenseMinor, c.reporting).format(),
                     Money.fromMinor(b.netMinor, c.reporting).format(),

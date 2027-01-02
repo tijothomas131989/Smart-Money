@@ -359,4 +359,140 @@ void main() {
       expect(summary, contains('2 active loans'));
     });
   });
+
+  group('IntelligenceEngine.buildAdaptiveBuckets', () {
+    test('single day generates 12 2-hourly buckets summing exactly', () {
+      final txs = [
+        makeTx(
+          id: 'd1',
+          type: TransactionType.expense,
+          minorUnits: 1200,
+          occurredAt: DateTime(2026, 12, 5, 9, 30),
+        ),
+        makeTx(
+          id: 'd2',
+          type: TransactionType.income,
+          minorUnits: 5000,
+          occurredAt: DateTime(2026, 12, 5, 18, 15),
+        ),
+      ];
+      final s = IntelligenceEngine.buildAdaptiveBuckets(
+        transactions: txs,
+        currencyCode: 'EUR',
+        startDate: DateTime(2026, 12, 5),
+        endDate: DateTime(2026, 12, 5),
+      );
+      expect(s.granularityLabel, '2-Hourly');
+      expect(s.buckets.length, 12);
+      expect(
+        s.buckets.fold<BigInt>(BigInt.zero, (a, b) => a + b.expenseMinor),
+        BigInt.from(1200),
+      );
+      expect(
+        s.buckets.fold<BigInt>(BigInt.zero, (a, b) => a + b.incomeMinor),
+        BigInt.from(5000),
+      );
+    });
+
+    test(
+      'one month (December 2026) emits all 31 daily buckets including zeros',
+      () {
+        final txs = [
+          makeTx(
+            id: 'm1',
+            type: TransactionType.expense,
+            minorUnits: 4500,
+            occurredAt: DateTime(2026, 12, 3, 12, 0),
+          ),
+          makeTx(
+            id: 'm2',
+            type: TransactionType.expense,
+            minorUnits: 84905,
+            occurredAt: DateTime(2026, 12, 20, 12, 0),
+          ),
+        ];
+        final s = IntelligenceEngine.buildAdaptiveBuckets(
+          transactions: txs,
+          currencyCode: 'EUR',
+          startDate: DateTime(2026, 12, 1),
+          endDate: DateTime(2026, 12, 31),
+        );
+        expect(s.granularityLabel, 'Daily');
+        expect(s.stepDays, 1);
+        expect(s.avgLabel, 'day');
+        expect(s.buckets.length, 31);
+        expect(s.buckets.first.label, '1');
+        expect(s.buckets.last.label, '31');
+        expect(s.buckets[2].expenseMinor, BigInt.from(4500));
+        expect(s.buckets[19].expenseMinor, BigInt.from(84905));
+        expect(s.buckets[0].expenseMinor, BigInt.zero);
+      },
+    );
+
+    test('two-month range groups every 2 days with exact totals', () {
+      final txs = [
+        makeTx(
+          id: 't1',
+          type: TransactionType.expense,
+          minorUnits: 1000,
+          occurredAt: DateTime(2026, 11, 1, 10, 0),
+        ),
+        makeTx(
+          id: 't2',
+          type: TransactionType.expense,
+          minorUnits: 2000,
+          occurredAt: DateTime(2026, 11, 2, 10, 0),
+        ),
+      ];
+      final s = IntelligenceEngine.buildAdaptiveBuckets(
+        transactions: txs,
+        currencyCode: 'EUR',
+        startDate: DateTime(2026, 11, 1),
+        endDate: DateTime(2026, 12, 31), // 61 days
+      );
+      expect(s.granularityLabel, 'Every 2 days');
+      expect(s.stepDays, 2);
+      expect(s.avgLabel, '2d');
+      expect(s.buckets.length, 31);
+      expect(s.buckets.first.expenseMinor, BigInt.from(3000));
+    });
+
+    test('scales cleanly across quarter, 6 months, 1 year, and 2 years', () {
+      final q = IntelligenceEngine.buildAdaptiveBuckets(
+        transactions: const [],
+        currencyCode: 'EUR',
+        startDate: DateTime(2026, 10, 1),
+        endDate: DateTime(2026, 12, 29), // 90 days
+      );
+      expect(q.stepDays, 3);
+      expect(q.buckets.length, 30);
+
+      final half = IntelligenceEngine.buildAdaptiveBuckets(
+        transactions: const [],
+        currencyCode: 'EUR',
+        startDate: DateTime(2026, 7, 1),
+        endDate: DateTime(2026, 12, 27), // 180 days
+      );
+      expect(half.granularityLabel, 'Weekly');
+      expect(half.stepDays, 7);
+
+      final year = IntelligenceEngine.buildAdaptiveBuckets(
+        transactions: const [],
+        currencyCode: 'EUR',
+        startDate: DateTime(2026, 1, 1),
+        endDate: DateTime(2026, 12, 31), // 365 days
+      );
+      expect(year.granularityLabel, 'Biweekly');
+      expect(year.stepDays, 14);
+
+      final twoYears = IntelligenceEngine.buildAdaptiveBuckets(
+        transactions: const [],
+        currencyCode: 'EUR',
+        startDate: DateTime(2025, 1, 1),
+        endDate: DateTime(2026, 12, 31), // 730 days
+      );
+      expect(twoYears.granularityLabel, 'Monthly');
+      expect(twoYears.buckets.length, 24);
+    });
+  });
 }

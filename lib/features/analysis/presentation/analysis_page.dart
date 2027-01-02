@@ -123,9 +123,30 @@ class _AnalysisPageState extends ConsumerState<AnalysisPage> {
           currencyCode: reporting,
           transactions: periodTx,
         );
+        final (
+          DateTime? rangeStart,
+          DateTime? rangeEnd,
+        ) = switch (_periodMode) {
+          _AnalysisPeriodMode.month => (
+            DateTime(_selectedMonth.year, _selectedMonth.month, 1),
+            DateTime(_selectedMonth.year, _selectedMonth.month + 1, 0),
+          ),
+          _AnalysisPeriodMode.year => (
+            DateTime(_selectedYear, 1, 1),
+            DateTime(_selectedYear, 12, 31),
+          ),
+          _AnalysisPeriodMode.custom => (_dateRange?.start, _dateRange?.end),
+          _AnalysisPeriodMode.all => (null, null),
+        };
         final buckets = IntelligenceEngine.buildMonthlyBuckets(
           transactions: periodTx,
           currencyCode: reporting,
+        );
+        final flowSeries = IntelligenceEngine.buildAdaptiveBuckets(
+          transactions: periodTx,
+          currencyCode: reporting,
+          startDate: rangeStart,
+          endDate: rangeEnd,
         );
 
         // Live current cash & bank balance
@@ -465,14 +486,16 @@ class _AnalysisPageState extends ConsumerState<AnalysisPage> {
               const SizedBox(height: 8),
 
               // 1. Compact KPI Cards with Mini Graphs (Cash Flow Overview)
-              const CompactSectionHeader(
+              CompactSectionHeader(
                 title: 'Cash Flow & KPI Snapshot',
-                subtitle: 'Compact visual indicators for the selected period',
+                subtitle: flowSeries.buckets.isEmpty
+                    ? 'Compact visual indicators for the selected period'
+                    : '${flowSeries.granularityLabel} visual indicators (${flowSeries.buckets.length} points)',
               ),
               _buildKpiMiniChartGrid(
                 tokens: tokens,
                 cashFlow: cashFlow,
-                buckets: buckets,
+                buckets: flowSeries.buckets,
                 nw: nw,
                 currentBalance: currentBalance,
                 daysSpan: daysSpan,
@@ -480,11 +503,12 @@ class _AnalysisPageState extends ConsumerState<AnalysisPage> {
               ),
 
               // 2. Expenses Outflow Breakdown Graph
-              const CompactSectionHeader(
+              CompactSectionHeader(
                 title: 'Expenses Outflow Breakdown',
-                subtitle: 'Detailed spending trend across time',
+                subtitle:
+                    '${flowSeries.granularityLabel} spending trend across selected period',
               ),
-              _buildOutflowChart(tokens, buckets, reporting),
+              _buildOutflowChart(tokens, flowSeries, reporting),
 
               // 3. Category-Wise Breakdown in Detail
               const CompactSectionHeader(
@@ -500,11 +524,12 @@ class _AnalysisPageState extends ConsumerState<AnalysisPage> {
               ),
 
               // 4. Earning vs Spending Chart
-              const CompactSectionHeader(
+              CompactSectionHeader(
                 title: 'Earning vs Spending',
-                subtitle: 'Side-by-side comparison per period',
+                subtitle:
+                    '${flowSeries.granularityLabel} side-by-side comparison',
               ),
-              _buildEarningVsSpendingChart(tokens, buckets),
+              _buildEarningVsSpendingChart(tokens, flowSeries, reporting),
 
               // 5. Financial Summary Report (Human Language)
               const CompactSectionHeader(
@@ -718,9 +743,10 @@ class _AnalysisPageState extends ConsumerState<AnalysisPage> {
 
   Widget _buildOutflowChart(
     SmartMoneyTokens tokens,
-    List<MonthlyFlowBucket> buckets,
+    AdaptiveFlowSeries series,
     String reporting,
   ) {
+    final buckets = series.buckets;
     if (buckets.isEmpty) {
       return CompactPanel(
         child: Text(
@@ -730,7 +756,15 @@ class _AnalysisPageState extends ConsumerState<AnalysisPage> {
       );
     }
     final maxY = buckets.map((b) => b.expenseMinor.toDouble()).reduce(math.max);
-    final safeMax = maxY > 0 ? maxY * 1.18 : 100.0;
+    if (maxY <= 0) {
+      return CompactPanel(
+        child: Text(
+          'No expense outflows recorded in this ${series.totalDays == 1 ? 'day' : 'period'} (${series.granularityLabel}).',
+          style: TextStyle(fontSize: 11.5, color: tokens.textSecondary),
+        ),
+      );
+    }
+    final safeMax = maxY * 1.18;
     final peak = buckets.reduce(
       (a, b) => a.expenseMinor >= b.expenseMinor ? a : b,
     );
@@ -738,7 +772,9 @@ class _AnalysisPageState extends ConsumerState<AnalysisPage> {
       BigInt.zero,
       (s, b) => s + b.expenseMinor,
     );
-    final avgMonthly = totalExp ~/ BigInt.from(buckets.length);
+    final avgPerBucket = totalExp ~/ BigInt.from(buckets.length);
+    final labelStep = math.max(1, ((buckets.length - 1) / 6).ceil());
+    final dotRadius = buckets.length > 20 ? 1.8 : 3.0;
 
     return CompactPanel(
       child: Column(
@@ -748,88 +784,136 @@ class _AnalysisPageState extends ConsumerState<AnalysisPage> {
             children: [
               Expanded(
                 child: Text(
-                  'Peak: ${peak.label} (${Money.fromMinor(peak.expenseMinor, reporting).format()})',
+                  'Peak: ${peak.displayFullLabel} (${Money.fromMinor(peak.expenseMinor, reporting).format()})',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
                   style: const TextStyle(
                     fontSize: 10.5,
                     fontWeight: FontWeight.w700,
                   ),
                 ),
               ),
+              const SizedBox(width: 6),
               Text(
-                'Avg/mo: ${Money.fromMinor(avgMonthly, reporting).format()}',
+                'Avg/${series.avgLabel}: ${Money.fromMinor(avgPerBucket, reporting).format()}',
                 style: TextStyle(fontSize: 10, color: tokens.textSecondary),
               ),
             ],
           ),
           const SizedBox(height: 10),
-          SizedBox(
-            height: 155,
-            child: LineChart(
-              LineChartData(
-                minY: 0,
-                maxY: safeMax,
-                gridData: FlGridData(
-                  show: true,
-                  drawVerticalLine: false,
-                  getDrawingHorizontalLine: (_) => FlLine(
-                    color: tokens.border.withValues(alpha: 0.4),
-                    strokeWidth: 0.7,
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 6),
+            child: SizedBox(
+              height: 165,
+              child: LineChart(
+                LineChartData(
+                  minY: 0,
+                  maxY: safeMax,
+                  gridData: FlGridData(
+                    show: true,
+                    drawVerticalLine: false,
+                    getDrawingHorizontalLine: (_) => FlLine(
+                      color: tokens.border.withValues(alpha: 0.4),
+                      strokeWidth: 0.7,
+                    ),
                   ),
-                ),
-                borderData: FlBorderData(show: false),
-                titlesData: FlTitlesData(
-                  topTitles: const AxisTitles(
-                    sideTitles: SideTitles(showTitles: false),
-                  ),
-                  rightTitles: const AxisTitles(
-                    sideTitles: SideTitles(showTitles: false),
-                  ),
-                  leftTitles: const AxisTitles(
-                    sideTitles: SideTitles(showTitles: false),
-                  ),
-                  bottomTitles: AxisTitles(
-                    sideTitles: SideTitles(
-                      showTitles: true,
-                      reservedSize: 22,
-                      interval: math.max(
-                        1,
-                        (buckets.length / 5).ceilToDouble(),
-                      ),
-                      getTitlesWidget: (val, _) {
-                        final idx = val.toInt();
-                        if (idx < 0 || idx >= buckets.length) {
-                          return const SizedBox.shrink();
-                        }
-                        return Text(
-                          buckets[idx].label,
-                          style: TextStyle(
-                            fontSize: 9,
-                            color: tokens.textSecondary,
+                  borderData: FlBorderData(show: false),
+                  lineTouchData: LineTouchData(
+                    touchTooltipData: LineTouchTooltipData(
+                      getTooltipItems: (spots) => spots.map((s) {
+                        final idx = s.x.toInt();
+                        if (idx < 0 || idx >= buckets.length) return null;
+                        final b = buckets[idx];
+                        return LineTooltipItem(
+                          '${b.displayFullLabel}\n${Money.fromMinor(b.expenseMinor, reporting).format()}',
+                          const TextStyle(
+                            color: Colors.white,
+                            fontSize: 10,
+                            fontWeight: FontWeight.w600,
                           ),
                         );
-                      },
+                      }).toList(),
                     ),
                   ),
-                ),
-                lineBarsData: [
-                  LineChartBarData(
-                    isCurved: true,
-                    color: tokens.expense,
-                    barWidth: 2.6,
-                    dotData: const FlDotData(show: true),
-                    belowBarData: BarAreaData(
-                      show: true,
-                      color: tokens.expense.withValues(alpha: 0.16),
+                  titlesData: FlTitlesData(
+                    topTitles: const AxisTitles(
+                      sideTitles: SideTitles(showTitles: false),
                     ),
-                    spots: [
-                      for (var i = 0; i < buckets.length; i++)
-                        FlSpot(
-                          i.toDouble(),
-                          buckets[i].expenseMinor.toDouble(),
+                    rightTitles: const AxisTitles(
+                      sideTitles: SideTitles(showTitles: false),
+                    ),
+                    leftTitles: const AxisTitles(
+                      sideTitles: SideTitles(showTitles: false),
+                    ),
+                    bottomTitles: AxisTitles(
+                      sideTitles: SideTitles(
+                        showTitles: true,
+                        reservedSize: 22,
+                        interval: 1,
+                        getTitlesWidget: (val, meta) {
+                          final idx = val.toInt();
+                          if (val != idx.toDouble() ||
+                              idx < 0 ||
+                              idx >= buckets.length) {
+                            return const SizedBox.shrink();
+                          }
+                          final isEdge = idx == 0 || idx == buckets.length - 1;
+                          if (!isEdge && idx % labelStep != 0) {
+                            return const SizedBox.shrink();
+                          }
+                          // Avoid crowding penultimate label right next to final edge
+                          if (idx != buckets.length - 1 &&
+                              (buckets.length - 1 - idx) <
+                                  (labelStep * 0.6).ceil()) {
+                            return const SizedBox.shrink();
+                          }
+                          return SideTitleWidget(
+                            meta: meta,
+                            space: 4,
+                            child: Text(
+                              buckets[idx].label,
+                              style: TextStyle(
+                                fontSize: 8.8,
+                                color: tokens.textSecondary,
+                              ),
+                            ),
+                          );
+                        },
+                      ),
+                    ),
+                  ),
+                  lineBarsData: [
+                    LineChartBarData(
+                      isCurved: true,
+                      preventCurveOverShooting: true,
+                      color: tokens.expense,
+                      barWidth: buckets.length > 20 ? 2.0 : 2.6,
+                      dotData: FlDotData(
+                        show: true,
+                        checkToShowDot: (spot, _) {
+                          if (buckets.length <= 16) return true;
+                          return spot.y > 0;
+                        },
+                        getDotPainter: (_, _, _, _) => FlDotCirclePainter(
+                          radius: dotRadius,
+                          color: tokens.expense,
+                          strokeWidth: 0,
                         ),
-                    ],
-                  ),
-                ],
+                      ),
+                      belowBarData: BarAreaData(
+                        show: true,
+                        color: tokens.expense.withValues(alpha: 0.14),
+                      ),
+                      spots: [
+                        for (var i = 0; i < buckets.length; i++)
+                          FlSpot(
+                            i.toDouble(),
+                            buckets[i].expenseMinor.toDouble(),
+                          ),
+                      ],
+                    ),
+                  ],
+                ),
               ),
             ),
           ),
@@ -956,8 +1040,10 @@ class _AnalysisPageState extends ConsumerState<AnalysisPage> {
 
   Widget _buildEarningVsSpendingChart(
     SmartMoneyTokens tokens,
-    List<MonthlyFlowBucket> buckets,
+    AdaptiveFlowSeries series,
+    String reporting,
   ) {
+    final buckets = series.buckets;
     if (buckets.isEmpty) {
       return CompactPanel(
         child: Text(
@@ -973,6 +1059,12 @@ class _AnalysisPageState extends ConsumerState<AnalysisPage> {
         math.max(b.incomeMinor.toDouble(), b.expenseMinor.toDouble()),
       );
     }
+    final barWidth = buckets.length > 24
+        ? 2.8
+        : (buckets.length > 14 ? 4.5 : (buckets.length > 8 ? 6.5 : 10.5));
+    final barsSpace = buckets.length > 24 ? 1.0 : 2.5;
+    final labelStep = math.max(1, ((buckets.length - 1) / 6).ceil());
+
     return CompactPanel(
       child: Column(
         children: [
@@ -982,71 +1074,125 @@ class _AnalysisPageState extends ConsumerState<AnalysisPage> {
               _LegendDot(color: tokens.income, label: 'Income'),
               const SizedBox(width: 14),
               _LegendDot(color: tokens.expense, label: 'Expense'),
+              const Spacer(),
+              Text(
+                series.granularityLabel,
+                style: TextStyle(
+                  fontSize: 9.5,
+                  fontWeight: FontWeight.w600,
+                  color: tokens.textSecondary,
+                ),
+              ),
             ],
           ),
           const SizedBox(height: 10),
-          SizedBox(
-            height: 160,
-            child: BarChart(
-              BarChartData(
-                maxY: maxY * 1.18,
-                gridData: const FlGridData(show: false),
-                borderData: FlBorderData(show: false),
-                titlesData: FlTitlesData(
-                  topTitles: const AxisTitles(
-                    sideTitles: SideTitles(showTitles: false),
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 4),
+            child: SizedBox(
+              height: 165,
+              child: BarChart(
+                BarChartData(
+                  maxY: maxY * 1.18,
+                  gridData: FlGridData(
+                    show: true,
+                    drawVerticalLine: false,
+                    getDrawingHorizontalLine: (_) => FlLine(
+                      color: tokens.border.withValues(alpha: 0.35),
+                      strokeWidth: 0.7,
+                    ),
                   ),
-                  rightTitles: const AxisTitles(
-                    sideTitles: SideTitles(showTitles: false),
-                  ),
-                  leftTitles: const AxisTitles(
-                    sideTitles: SideTitles(showTitles: false),
-                  ),
-                  bottomTitles: AxisTitles(
-                    sideTitles: SideTitles(
-                      showTitles: true,
-                      reservedSize: 22,
-                      getTitlesWidget: (val, _) {
-                        final idx = val.toInt();
-                        if (idx < 0 || idx >= buckets.length) {
-                          return const SizedBox.shrink();
+                  borderData: FlBorderData(show: false),
+                  barTouchData: BarTouchData(
+                    touchTooltipData: BarTouchTooltipData(
+                      getTooltipItem: (group, groupIndex, rod, rodIndex) {
+                        if (groupIndex < 0 || groupIndex >= buckets.length) {
+                          return null;
                         }
-                        return Text(
-                          buckets[idx].label,
-                          style: TextStyle(
-                            fontSize: 8.5,
-                            color: tokens.textSecondary,
+                        final b = buckets[groupIndex];
+                        final kind = rodIndex == 0 ? 'Income' : 'Expense';
+                        final amt = rodIndex == 0
+                            ? b.incomeMinor
+                            : b.expenseMinor;
+                        return BarTooltipItem(
+                          '${b.displayFullLabel}\n$kind: ${Money.fromMinor(amt, reporting).format()}',
+                          const TextStyle(
+                            color: Colors.white,
+                            fontSize: 9.5,
+                            fontWeight: FontWeight.w600,
                           ),
                         );
                       },
                     ),
                   ),
-                ),
-                barGroups: [
-                  for (var i = 0; i < buckets.length; i++)
-                    BarChartGroupData(
-                      x: i,
-                      barsSpace: 3,
-                      barRods: [
-                        BarChartRodData(
-                          toY: buckets[i].incomeMinor.toDouble(),
-                          width: buckets.length > 6 ? 6 : 11,
-                          color: tokens.income,
-                          borderRadius: const BorderRadius.vertical(
-                            top: Radius.circular(3),
-                          ),
-                        ),
-                        BarChartRodData(
-                          toY: buckets[i].expenseMinor.toDouble(),
-                          width: buckets.length > 6 ? 6 : 11,
-                          color: tokens.expense,
-                          borderRadius: const BorderRadius.vertical(
-                            top: Radius.circular(3),
-                          ),
-                        ),
-                      ],
+                  titlesData: FlTitlesData(
+                    topTitles: const AxisTitles(
+                      sideTitles: SideTitles(showTitles: false),
                     ),
-                ],
+                    rightTitles: const AxisTitles(
+                      sideTitles: SideTitles(showTitles: false),
+                    ),
+                    leftTitles: const AxisTitles(
+                      sideTitles: SideTitles(showTitles: false),
+                    ),
+                    bottomTitles: AxisTitles(
+                      sideTitles: SideTitles(
+                        showTitles: true,
+                        reservedSize: 22,
+                        getTitlesWidget: (val, meta) {
+                          final idx = val.toInt();
+                          if (idx < 0 || idx >= buckets.length) {
+                            return const SizedBox.shrink();
+                          }
+                          final isEdge = idx == 0 || idx == buckets.length - 1;
+                          if (!isEdge && idx % labelStep != 0) {
+                            return const SizedBox.shrink();
+                          }
+                          if (idx != buckets.length - 1 &&
+                              (buckets.length - 1 - idx) <
+                                  (labelStep * 0.6).ceil()) {
+                            return const SizedBox.shrink();
+                          }
+                          return SideTitleWidget(
+                            meta: meta,
+                            space: 4,
+                            child: Text(
+                              buckets[idx].label,
+                              style: TextStyle(
+                                fontSize: 8.5,
+                                color: tokens.textSecondary,
+                              ),
+                            ),
+                          );
+                        },
+                      ),
+                    ),
+                  ),
+                  barGroups: [
+                    for (var i = 0; i < buckets.length; i++)
+                      BarChartGroupData(
+                        x: i,
+                        barsSpace: barsSpace,
+                        barRods: [
+                          BarChartRodData(
+                            toY: buckets[i].incomeMinor.toDouble(),
+                            width: barWidth,
+                            color: tokens.income,
+                            borderRadius: const BorderRadius.vertical(
+                              top: Radius.circular(2),
+                            ),
+                          ),
+                          BarChartRodData(
+                            toY: buckets[i].expenseMinor.toDouble(),
+                            width: barWidth,
+                            color: tokens.expense,
+                            borderRadius: const BorderRadius.vertical(
+                              top: Radius.circular(2),
+                            ),
+                          ),
+                        ],
+                      ),
+                  ],
+                ),
               ),
             ),
           ),

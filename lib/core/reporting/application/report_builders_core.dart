@@ -228,11 +228,16 @@ class ReportBuildersCore {
       ),
     );
 
-    // Monthly cash-flow trend + Income vs Expense
-    final buckets = IntelligenceEngine.buildMonthlyBuckets(
+    // Adaptive cash-flow trend + Income vs Expense
+    final flowSeries = IntelligenceEngine.buildAdaptiveBuckets(
       transactions: c.periodTransactions,
       currencyCode: c.reporting,
+      startDate: c.request.period.dayCount <= 3650
+          ? c.request.period.start
+          : null,
+      endDate: c.request.period.dayCount <= 3650 ? c.request.period.end : null,
     );
+    final buckets = flowSeries.buckets;
     if (c.request.filter.includeCharts) {
       final expCats = _sumByCategory(
         c.periodTransactions.where(
@@ -254,7 +259,7 @@ class ReportBuildersCore {
           charts: [
             ReportChartData(
               kind: ReportChartKind.groupedBar,
-              title: 'Income vs Expenses',
+              title: 'Income vs Expenses (${flowSeries.granularityLabel})',
               unitLabel: c.reporting,
               primarySeriesLabel: 'Income',
               secondarySeriesLabel: 'Expenses',
@@ -290,8 +295,9 @@ class ReportBuildersCore {
           tables: [
             if (buckets.isNotEmpty)
               ReportTableData(
-                title: 'Monthly Financial Summary (${c.reporting})',
-                headers: const ['Month', 'Income', 'Expenses', 'Net Flow'],
+                title:
+                    '${flowSeries.granularityLabel} Financial Summary (${c.reporting})',
+                headers: const ['Period', 'Income', 'Expenses', 'Net Flow'],
                 alignments: const [
                   ReportColumnAlign.left,
                   ReportColumnAlign.right,
@@ -301,7 +307,7 @@ class ReportBuildersCore {
                 rows: [
                   for (final b in buckets)
                     [
-                      b.label,
+                      b.displayFullLabel,
                       Money.fromMinor(b.incomeMinor, c.reporting).format(),
                       Money.fromMinor(b.expenseMinor, c.reporting).format(),
                       Money.fromMinor(b.netMinor, c.reporting).format(),
@@ -660,10 +666,15 @@ class ReportBuildersCore {
     final catList = _sumByCategory(txs, c.catById);
     final accList = _sumByAccount(txs, c.accById, isIncome: true);
     final personList = _sumByPerson(txs, c.personById);
-    final buckets = IntelligenceEngine.buildMonthlyBuckets(
+    final flowSeries = IntelligenceEngine.buildAdaptiveBuckets(
       transactions: txs,
       currencyCode: c.reporting,
+      startDate: c.request.period.dayCount <= 3650
+          ? c.request.period.start
+          : null,
+      endDate: c.request.period.dayCount <= 3650 ? c.request.period.end : null,
     );
+    final buckets = flowSeries.buckets;
 
     return CoreReportOutput(
       headlines: [
@@ -703,7 +714,7 @@ class ReportBuildersCore {
           charts: [
             ReportChartData(
               kind: ReportChartKind.verticalBar,
-              title: 'Monthly Income Trend',
+              title: '${flowSeries.granularityLabel} Income Trend',
               unitLabel: c.reporting,
               primaryColorHex: 0xFF15803D,
               points: [
@@ -871,10 +882,15 @@ class ReportBuildersCore {
     final catList = _sumByCategory(txs, c.catById);
     final accList = _sumByAccount(txs, c.accById, isIncome: false);
     final personList = _sumByPerson(txs, c.personById);
-    final buckets = IntelligenceEngine.buildMonthlyBuckets(
+    final flowSeries = IntelligenceEngine.buildAdaptiveBuckets(
       transactions: c.periodTransactions,
       currencyCode: c.reporting,
+      startDate: c.request.period.dayCount <= 3650
+          ? c.request.period.start
+          : null,
+      endDate: c.request.period.dayCount <= 3650 ? c.request.period.end : null,
     );
+    final buckets = flowSeries.buckets;
 
     return CoreReportOutput(
       headlines: [
@@ -927,7 +943,7 @@ class ReportBuildersCore {
             ),
             ReportChartData(
               kind: ReportChartKind.groupedBar,
-              title: 'Income vs Spending',
+              title: 'Income vs Spending (${flowSeries.granularityLabel})',
               unitLabel: c.reporting,
               primarySeriesLabel: 'Income',
               secondarySeriesLabel: 'Expenses',

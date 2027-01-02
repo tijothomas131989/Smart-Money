@@ -293,13 +293,21 @@ class ReportChartRenderer {
   }
 
   static pw.Widget _buildVerticalBars(ReportChartData chart, double height) {
-    final valid = chart.points.where((p) => p.value.isFinite).take(12).toList();
+    final valid = chart.points.where((p) => p.value.isFinite).take(36).toList();
     final maxVal = valid.fold<double>(0, (m, p) => math.max(m, p.value.abs()));
     if (maxVal <= 0) return pw.SizedBox();
     final barColor = chart.primaryColorHex != null
         ? PdfColor.fromInt(chart.primaryColorHex!)
         : ReportDesignTokens.navy;
     final barArea = math.min(height, 74.0);
+    final dense = valid.length > 12;
+    final labelStep = math.max(1, ((valid.length - 1) / 7).ceil());
+    bool showLabelAt(int idx) {
+      if (!dense) return true;
+      if (idx == 0 || idx == valid.length - 1) return true;
+      if (idx % labelStep != 0) return false;
+      return (valid.length - 1 - idx) >= (labelStep * 0.6).ceil();
+    }
 
     return pw.Row(
       crossAxisAlignment: pw.CrossAxisAlignment.end,
@@ -308,40 +316,51 @@ class ReportChartRenderer {
         for (var i = 0; i < valid.length; i++)
           pw.Expanded(
             child: pw.Padding(
-              padding: const pw.EdgeInsets.symmetric(horizontal: 2),
+              padding: pw.EdgeInsets.symmetric(horizontal: dense ? 0.6 : 2),
               child: pw.Column(
                 mainAxisAlignment: pw.MainAxisAlignment.end,
                 children: [
-                  pw.Text(
-                    valid[i].displayValue ?? _compactNum(valid[i].value),
-                    style: const pw.TextStyle(
-                      fontSize: 5.5,
-                      color: ReportDesignTokens.textSecondary,
+                  if (!dense)
+                    pw.Text(
+                      valid[i].displayValue ?? _compactNum(valid[i].value),
+                      style: const pw.TextStyle(
+                        fontSize: 5.5,
+                        color: ReportDesignTokens.textSecondary,
+                      ),
                     ),
-                  ),
-                  pw.SizedBox(height: 2),
+                  if (!dense) pw.SizedBox(height: 2),
                   pw.Container(
-                    height: math.max(
-                      3,
-                      (valid[i].value.abs() / maxVal) * barArea,
-                    ),
+                    height: valid[i].value.abs() <= 0
+                        ? 0.8
+                        : math.max(
+                            2,
+                            (valid[i].value.abs() / maxVal) * barArea,
+                          ),
                     decoration: pw.BoxDecoration(
-                      color: valid[i].colorHex != null
-                          ? PdfColor.fromInt(valid[i].colorHex!)
-                          : barColor,
+                      color: valid[i].value.abs() <= 0
+                          ? ReportDesignTokens.divider
+                          : (valid[i].colorHex != null
+                                ? PdfColor.fromInt(valid[i].colorHex!)
+                                : barColor),
                       borderRadius: const pw.BorderRadius.vertical(
-                        top: pw.Radius.circular(2),
+                        top: pw.Radius.circular(1.5),
                       ),
                     ),
                   ),
                   pw.SizedBox(height: 2.5),
-                  pw.Text(
-                    _truncate(valid[i].label, 7),
-                    textAlign: pw.TextAlign.center,
-                    style: const pw.TextStyle(
-                      fontSize: 5.8,
-                      color: ReportDesignTokens.textMuted,
-                    ),
+                  pw.SizedBox(
+                    height: 8,
+                    child: showLabelAt(i)
+                        ? pw.Text(
+                            _truncate(valid[i].label, dense ? 6 : 7),
+                            textAlign: pw.TextAlign.center,
+                            maxLines: 1,
+                            style: const pw.TextStyle(
+                              fontSize: 5.2,
+                              color: ReportDesignTokens.textMuted,
+                            ),
+                          )
+                        : pw.SizedBox(),
                   ),
                 ],
               ),
@@ -352,7 +371,7 @@ class ReportChartRenderer {
   }
 
   static pw.Widget _buildGroupedBars(ReportChartData chart, double height) {
-    final valid = chart.points.take(10).toList();
+    final valid = chart.points.take(36).toList();
     final maxVal = valid.fold<double>(
       0,
       (m, p) =>
@@ -366,6 +385,16 @@ class ReportChartRenderer {
         ? PdfColor.fromInt(chart.secondaryColorHex!)
         : ReportDesignTokens.expense;
     final barArea = math.min(height, 70.0);
+    final dense = valid.length > 10;
+    final barW = valid.length > 24 ? 1.8 : (dense ? 3.0 : 8.0);
+    final gapW = valid.length > 24 ? 0.6 : (dense ? 1.0 : 2.0);
+    final labelStep = math.max(1, ((valid.length - 1) / 6).ceil());
+    bool showLabelAt(int idx) {
+      if (!dense) return true;
+      if (idx == 0 || idx == valid.length - 1) return true;
+      if (idx % labelStep != 0) return false;
+      return (valid.length - 1 - idx) >= (labelStep * 0.6).ceil();
+    }
 
     return pw.Column(
       children: [
@@ -381,10 +410,10 @@ class ReportChartRenderer {
         pw.Row(
           crossAxisAlignment: pw.CrossAxisAlignment.end,
           children: [
-            for (final p in valid)
+            for (var i = 0; i < valid.length; i++)
               pw.Expanded(
                 child: pw.Padding(
-                  padding: const pw.EdgeInsets.symmetric(horizontal: 2),
+                  padding: pw.EdgeInsets.symmetric(horizontal: dense ? 0.4 : 2),
                   child: pw.Column(
                     mainAxisAlignment: pw.MainAxisAlignment.end,
                     children: [
@@ -393,43 +422,58 @@ class ReportChartRenderer {
                         crossAxisAlignment: pw.CrossAxisAlignment.end,
                         children: [
                           pw.Container(
-                            width: 8,
-                            height: math.max(
-                              2,
-                              (p.value.abs() / maxVal) * barArea,
-                            ),
+                            width: barW,
+                            height: valid[i].value.abs() <= 0
+                                ? 0.8
+                                : math.max(
+                                    1.8,
+                                    (valid[i].value.abs() / maxVal) * barArea,
+                                  ),
                             decoration: pw.BoxDecoration(
-                              color: c1,
+                              color: valid[i].value.abs() <= 0
+                                  ? ReportDesignTokens.divider
+                                  : c1,
                               borderRadius: const pw.BorderRadius.vertical(
-                                top: pw.Radius.circular(1.5),
+                                top: pw.Radius.circular(1),
                               ),
                             ),
                           ),
-                          pw.SizedBox(width: 2),
+                          pw.SizedBox(width: gapW),
                           pw.Container(
-                            width: 8,
-                            height: math.max(
-                              2,
-                              ((p.secondaryValue ?? 0).abs() / maxVal) *
-                                  barArea,
-                            ),
+                            width: barW,
+                            height: (valid[i].secondaryValue ?? 0).abs() <= 0
+                                ? 0.8
+                                : math.max(
+                                    1.8,
+                                    ((valid[i].secondaryValue ?? 0).abs() /
+                                            maxVal) *
+                                        barArea,
+                                  ),
                             decoration: pw.BoxDecoration(
-                              color: c2,
+                              color: (valid[i].secondaryValue ?? 0).abs() <= 0
+                                  ? ReportDesignTokens.divider
+                                  : c2,
                               borderRadius: const pw.BorderRadius.vertical(
-                                top: pw.Radius.circular(1.5),
+                                top: pw.Radius.circular(1),
                               ),
                             ),
                           ),
                         ],
                       ),
                       pw.SizedBox(height: 2.5),
-                      pw.Text(
-                        _truncate(p.label, 8),
-                        textAlign: pw.TextAlign.center,
-                        style: const pw.TextStyle(
-                          fontSize: 5.8,
-                          color: ReportDesignTokens.textMuted,
-                        ),
+                      pw.SizedBox(
+                        height: 8,
+                        child: showLabelAt(i)
+                            ? pw.Text(
+                                _truncate(valid[i].label, dense ? 6 : 8),
+                                textAlign: pw.TextAlign.center,
+                                maxLines: 1,
+                                style: const pw.TextStyle(
+                                  fontSize: 5.2,
+                                  color: ReportDesignTokens.textMuted,
+                                ),
+                              )
+                            : pw.SizedBox(),
                       ),
                     ],
                   ),
@@ -459,6 +503,7 @@ class ReportChartRenderer {
         ? PdfColor.fromInt(chart.primaryColorHex!)
         : ReportDesignTokens.navy;
     final chartH = math.min(height, 68.0);
+    final dotR = pts.length > 18 ? 1.2 : 2.3;
 
     return pw.Column(
       children: [
@@ -481,7 +526,7 @@ class ReportChartRenderer {
                   ? 0.0
                   : (box.x - 16) / (pts.length - 1);
               canvas.setStrokeColor(lineColor);
-              canvas.setLineWidth(1.8);
+              canvas.setLineWidth(pts.length > 20 ? 1.3 : 1.8);
               for (var i = 0; i < pts.length; i++) {
                 final px = pts.length == 1 ? box.x / 2 : 8 + (i * dx);
                 final py = 6 + (((pts[i].value - minV) / span) * (box.y - 14));
@@ -497,7 +542,7 @@ class ReportChartRenderer {
               for (var i = 0; i < pts.length; i++) {
                 final px = pts.length == 1 ? box.x / 2 : 8 + (i * dx);
                 final py = 6 + (((pts[i].value - minV) / span) * (box.y - 14));
-                canvas.drawEllipse(px, py, 2.3, 2.3);
+                canvas.drawEllipse(px, py, dotR, dotR);
               }
               canvas.fillPath();
             },

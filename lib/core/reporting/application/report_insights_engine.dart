@@ -122,10 +122,11 @@ class ReportInsightsEngine {
       );
     }
 
-    final buckets = IntelligenceEngine.buildMonthlyBuckets(
+    final series = IntelligenceEngine.buildAdaptiveBuckets(
       transactions: activeInCurr,
       currencyCode: currencyCode,
     );
+    final buckets = series.buckets;
     if (buckets.length >= 2) {
       final best = [...buckets]
         ..sort((a, b) => b.incomeMinor.compareTo(a.incomeMinor));
@@ -133,10 +134,10 @@ class ReportInsightsEngine {
         insights.add(
           ReportInsight(
             kind: ReportInsightKind.fact,
-            title: 'Strongest Income Month',
+            title: 'Strongest Income ${series.unitLabel}',
             message:
-                '${best.first.label} recorded the highest income at ${Money.fromMinor(best.first.incomeMinor, currencyCode).format()}.',
-            source: 'Monthly cash-flow buckets',
+                '${best.first.displayFullLabel} recorded the highest income at ${Money.fromMinor(best.first.incomeMinor, currencyCode).format()}.',
+            source: '${series.granularityLabel} cash-flow buckets',
           ),
         );
       }
@@ -155,8 +156,9 @@ class ReportInsightsEngine {
                 : ReportInsightKind.fact,
             title: 'Recent Spending Change',
             message:
-                'Expenses $dir ${deltaPct.abs().toStringAsFixed(1)}% from ${prev.label} to ${curr.label}.',
-            source: 'Period-over-period monthly buckets',
+                'Expenses $dir ${deltaPct.abs().toStringAsFixed(1)}% from ${prev.displayFullLabel} to ${curr.displayFullLabel}.',
+            source:
+                'Period-over-period ${series.granularityLabel.toLowerCase()} buckets',
           ),
         );
       }
