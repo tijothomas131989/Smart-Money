@@ -87,27 +87,25 @@ class _TransactionsPageState extends ConsumerState<TransactionsPage> {
         ),
       ),
       data: (snap) {
-        final scopedTx = ref.watch(filteredTransactionsProvider);
+        final allScopedTx = ref.watch(filteredTransactionsProvider);
+        final foreignTxCount = allScopedTx
+            .where((t) => !t.isReversed && t.amount.currencyCode != reporting)
+            .length;
+        final scopedTx = allScopedTx
+            .where((t) => t.amount.currencyCode == reporting)
+            .toList();
         final accountBalances = ref.watch(accountBalancesProvider);
         final accById = {for (final a in snap.accounts) a.id: a.name};
         final catById = {for (final c in snap.categories) c.id: c.name};
 
-        // Live Current Balance across active cash/bank/wallet accounts in reporting currency
+        // Live Current Balance across active cash/bank/wallet accounts in reporting currency ONLY
+        // (origin/foreign-currency accounts are managed separately inside Accounts → Account Details)
         var currentBalMinor = BigInt.zero;
         for (final ab in accountBalances) {
           if (ab.account.status != AccountStatus.active) continue;
           if (!ab.account.type.isCashEquivalent) continue;
           if (ab.currentBalance.currencyCode == reporting) {
             currentBalMinor += ab.currentBalance.minorUnits;
-          } else {
-            final conv = FinancialEngine.tryConvert(
-              amount: ab.currentBalance,
-              targetCurrency: reporting,
-              rates: snap.exchangeRates,
-            );
-            if (conv != null) {
-              currentBalMinor += conv.converted.minorUnits;
-            }
           }
         }
         final currentBalance = Money.fromMinor(currentBalMinor, reporting);
@@ -557,12 +555,68 @@ class _TransactionsPageState extends ConsumerState<TransactionsPage> {
                       )
                     : ListView.separated(
                         padding: const EdgeInsets.fromLTRB(10, 2, 10, 18),
-                        itemCount: filtered.length,
+                        itemCount:
+                            filtered.length + (foreignTxCount > 0 ? 1 : 0),
                         separatorBuilder: (_, _) => const SizedBox(height: 1),
                         itemBuilder: (ctx, i) {
+                          if (foreignTxCount > 0 && i == filtered.length) {
+                            return Padding(
+                              padding: const EdgeInsets.only(top: 8),
+                              child: InkWell(
+                                borderRadius: BorderRadius.circular(10),
+                                onTap: () => context.go('/accounts'),
+                                child: Container(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 10,
+                                    vertical: 8,
+                                  ),
+                                  decoration: BoxDecoration(
+                                    color: tokens.transfer.withValues(
+                                      alpha: tokens.isDark ? 0.16 : 0.08,
+                                    ),
+                                    borderRadius: BorderRadius.circular(10),
+                                    border: Border.all(
+                                      color: tokens.transfer.withValues(
+                                        alpha: 0.25,
+                                      ),
+                                    ),
+                                  ),
+                                  child: Row(
+                                    children: [
+                                      Icon(
+                                        Icons.public_rounded,
+                                        size: 15,
+                                        color: tokens.transfer,
+                                      ),
+                                      const SizedBox(width: 8),
+                                      Expanded(
+                                        child: Text(
+                                          '$foreignTxCount other-currency record(s) are managed separately inside Accounts.',
+                                          style: TextStyle(
+                                            fontSize: 10.5,
+                                            color: tokens.textSecondary,
+                                          ),
+                                        ),
+                                      ),
+                                      Icon(
+                                        Icons.chevron_right_rounded,
+                                        size: 16,
+                                        color: tokens.transfer,
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              ),
+                            );
+                          }
                           final tx = filtered[i];
                           final acct = tx.type == TransactionType.transfer
-                              ? '${accById[tx.sourceAccountId] ?? '?'} → ${accById[tx.destinationAccountId] ?? '?'}'
+                              ? (tx.sourceAccountId != null &&
+                                        tx.destinationAccountId != null
+                                    ? '${accById[tx.sourceAccountId] ?? 'Account'} → ${accById[tx.destinationAccountId] ?? 'Account'}'
+                                    : tx.sourceAccountId != null
+                                    ? '${accById[tx.sourceAccountId] ?? 'Account'} → FX Transfer'
+                                    : 'FX Transfer → ${accById[tx.destinationAccountId] ?? 'Account'}')
                               : (accById[tx.sourceAccountId ??
                                         tx.destinationAccountId] ??
                                     'Account');
@@ -672,6 +726,7 @@ class _TransactionsPageState extends ConsumerState<TransactionsPage> {
   }
 
   Future<void> _openFilterSheet(BuildContext context, dynamic snap) async {
+    final reporting = ref.read(reportingCurrencyProvider);
     await showModalBottomSheet<void>(
       context: context,
       builder: (ctx) => StatefulBuilder(
@@ -697,7 +752,10 @@ class _TransactionsPageState extends ConsumerState<TransactionsPage> {
                         value: null,
                         child: Text('All accounts'),
                       ),
-                      for (final a in snap.accounts as List<AccountEntity>)
+                      for (final a
+                          in (snap.accounts as List<AccountEntity>).where(
+                            (a) => a.currencyCode == reporting,
+                          ))
                         DropdownMenuItem(
                           value: a.id,
                           child: Text('${a.name} (${a.currencyCode})'),

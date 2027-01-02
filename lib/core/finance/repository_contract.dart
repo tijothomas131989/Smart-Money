@@ -147,6 +147,8 @@ abstract class SmartMoneyRepository {
     String? notes,
     String? idempotencyKey,
     List<PurchaseItemDraft> purchaseItems = const [],
+    Money? destinationAmount,
+    Money? transferFee,
   });
   Future<Result<TransactionEntity>> updateTransaction({
     required String id,
@@ -267,6 +269,8 @@ abstract class SmartMoneyRepository {
     required Money feePart,
     String? notes,
     String? idempotencyKey,
+    Money? paymentAccountAmount,
+    Money? transferFee,
   });
   Future<Result<void>> reverseLoanRepayment({
     required String id,

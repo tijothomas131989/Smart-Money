@@ -277,6 +277,44 @@ class AccountDetailPage extends ConsumerWidget {
                     ],
                   ),
                 ),
+                if (acc.currencyCode != ref.watch(reportingCurrencyProvider))
+                  Padding(
+                    padding: const EdgeInsets.only(top: 8),
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 10,
+                        vertical: 7,
+                      ),
+                      decoration: BoxDecoration(
+                        color: tokens.transfer.withValues(
+                          alpha: tokens.isDark ? 0.16 : 0.08,
+                        ),
+                        borderRadius: BorderRadius.circular(10),
+                        border: Border.all(
+                          color: tokens.transfer.withValues(alpha: 0.28),
+                        ),
+                      ),
+                      child: Row(
+                        children: [
+                          Icon(
+                            Icons.public_rounded,
+                            size: 15,
+                            color: tokens.transfer,
+                          ),
+                          const SizedBox(width: 7),
+                          Expanded(
+                            child: Text(
+                              'Managed separately in ${acc.currencyCode} — excluded from your main ${ref.watch(reportingCurrencyProvider)} Transactions feed.',
+                              style: TextStyle(
+                                fontSize: 10.5,
+                                color: tokens.textSecondary,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
                 CompactSectionHeader(
                   title: 'Account Ledger (${ledger.length})',
                   subtitle:
@@ -298,8 +336,17 @@ class AccountDetailPage extends ConsumerWidget {
                       separatorBuilder: (_, _) => const Divider(),
                       itemBuilder: (ctx, i) {
                         final tx = ledger[i];
+                        final String? fxLabel =
+                            tx.type == TransactionType.transfer &&
+                                (tx.sourceAccountId == null ||
+                                    tx.destinationAccountId == null)
+                            ? (tx.sourceAccountId == acc.id
+                                  ? 'FX Transfer Out'
+                                  : 'FX Transfer In')
+                            : null;
                         return TransactionListRow(
                           tx: tx,
+                          accountLabel: fxLabel,
                           categoryLabel: catById[tx.categoryId],
                           onTap: () => context.push('/transactions/${tx.id}'),
                         );

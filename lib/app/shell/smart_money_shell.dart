@@ -340,10 +340,12 @@ class SmartMoneySecondaryAppBar extends StatelessWidget
     super.key,
     required this.title,
     this.actions = const [],
+    this.gradientOverride,
   });
 
   final String title;
   final List<Widget> actions;
+  final Gradient? gradientOverride;
 
   @override
   Size get preferredSize => const Size.fromHeight(50);
@@ -351,8 +353,12 @@ class SmartMoneySecondaryAppBar extends StatelessWidget
   @override
   Widget build(BuildContext context) {
     final tokens = SmartMoneyTokens.of(context);
-    return Container(
-      decoration: BoxDecoration(gradient: tokens.chromeGradient),
+    return AnimatedContainer(
+      duration: const Duration(milliseconds: 360),
+      curve: Curves.easeInOutCubic,
+      decoration: BoxDecoration(
+        gradient: gradientOverride ?? tokens.chromeGradient,
+      ),
       child: SafeArea(
         bottom: false,
         child: SizedBox(

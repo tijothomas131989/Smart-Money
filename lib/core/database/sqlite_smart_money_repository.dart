@@ -1162,6 +1162,8 @@ class SqliteSmartMoneyRepository implements SmartMoneyRepository {
     String? notes,
     String? idempotencyKey,
     List<PurchaseItemDraft> purchaseItems = const [],
+    Money? destinationAmount,
+    Money? transferFee,
   }) async {
     if (!amount.isPositive) {
       return const FailureResult(
@@ -1194,14 +1196,23 @@ class SqliteSmartMoneyRepository implements SmartMoneyRepository {
         );
       }
     }
+    final hasFee =
+        type == TransactionType.transfer &&
+        transferFee != null &&
+        transferFee.isPositive;
+    if (transferFee != null && transferFee.isNegative) {
+      return const FailureResult(
+        ValidationFailure('Transfer fee cannot be negative.'),
+      );
+    }
 
     try {
-      // Idempotency guard preventing duplicate submissions!
+      // Idempotency guard preventing duplicate submissions across plain & fxfer legs!
       if (idempotencyKey != null) {
         final existing = await _db.query(
           'transactions',
-          where: 'idempotency_key = ?',
-          whereArgs: [idempotencyKey],
+          where: 'idempotency_key = ? OR idempotency_key LIKE ?',
+          whereArgs: [idempotencyKey, 'fxfer:$idempotencyKey:%'],
         );
         if (existing.isNotEmpty) {
           return const FailureResult(
@@ -1210,11 +1221,15 @@ class SqliteSmartMoneyRepository implements SmartMoneyRepository {
         }
       }
 
-      // Enforce account currency integrity!
+      // Enforce account currency integrity (with explicit dual-leg FX transfers)!
+      String? srcCurrency;
+      String? srcName;
+      String? dstCurrency;
+      String? dstName;
       if (sourceAccountId != null) {
         final acc = await _db.query(
           'accounts',
-          columns: ['currency_code'],
+          columns: ['name', 'currency_code'],
           where: 'id = ?',
           whereArgs: [sourceAccountId],
         );
@@ -1223,10 +1238,12 @@ class SqliteSmartMoneyRepository implements SmartMoneyRepository {
             NotFoundFailure('Source account not found.'),
           );
         }
-        if (acc.first['currency_code'] != amount.currencyCode) {
+        srcCurrency = acc.first['currency_code'] as String;
+        srcName = acc.first['name'] as String;
+        if (srcCurrency != amount.currencyCode) {
           return FailureResult(
             CurrencyMismatchFailure(
-              'Amount currency (${amount.currencyCode}) must match source account (${acc.first['currency_code']}).',
+              'Amount currency (${amount.currencyCode}) must match source account ($srcCurrency).',
             ),
           );
         }
@@ -1234,7 +1251,7 @@ class SqliteSmartMoneyRepository implements SmartMoneyRepository {
       if (destinationAccountId != null) {
         final acc = await _db.query(
           'accounts',
-          columns: ['currency_code'],
+          columns: ['name', 'currency_code'],
           where: 'id = ?',
           whereArgs: [destinationAccountId],
         );
@@ -1243,13 +1260,46 @@ class SqliteSmartMoneyRepository implements SmartMoneyRepository {
             NotFoundFailure('Destination account not found.'),
           );
         }
-        if (acc.first['currency_code'] != amount.currencyCode) {
+        dstCurrency = acc.first['currency_code'] as String;
+        dstName = acc.first['name'] as String;
+        if (type != TransactionType.transfer &&
+            dstCurrency != amount.currencyCode) {
           return FailureResult(
             CurrencyMismatchFailure(
-              'Amount currency (${amount.currencyCode}) must match destination account (${acc.first['currency_code']}).',
+              'Amount currency (${amount.currencyCode}) must match destination account ($dstCurrency).',
             ),
           );
         }
+      }
+
+      final isCrossCurrencyTransfer =
+          type == TransactionType.transfer &&
+          srcCurrency != null &&
+          dstCurrency != null &&
+          srcCurrency != dstCurrency;
+
+      if (isCrossCurrencyTransfer) {
+        if (destinationAmount == null || !destinationAmount.isPositive) {
+          return FailureResult(
+            ValidationFailure(
+              'Enter the exact amount received in $dstCurrency.',
+            ),
+          );
+        }
+        if (destinationAmount.currencyCode != dstCurrency) {
+          return FailureResult(
+            CurrencyMismatchFailure(
+              'Received amount currency (${destinationAmount.currencyCode}) must match destination account ($dstCurrency).',
+            ),
+          );
+        }
+      }
+      if (hasFee && transferFee.currencyCode != amount.currencyCode) {
+        return FailureResult(
+          CurrencyMismatchFailure(
+            'Transfer fee currency (${transferFee.currencyCode}) must match source account (${amount.currencyCode}).',
+          ),
+        );
       }
 
       // Validate linked purchase items sum cleanly if provided
@@ -1277,7 +1327,32 @@ class SqliteSmartMoneyRepository implements SmartMoneyRepository {
       final now = DateTime.now().toUtc();
       final nowIso = now.toIso8601String();
       final txId = _uuid.v4();
+      final groupKey = idempotencyKey ?? _uuid.v4();
+      final useFxGroup = isCrossCurrencyTransfer || hasFee;
+      final outKey = isCrossCurrencyTransfer
+          ? 'fxfer:$groupKey:out'
+          : (hasFee ? 'fxfer:$groupKey:same' : idempotencyKey);
       final savedItems = <PurchaseItemEntity>[];
+
+      final userNotes = notes?.trim() ?? '';
+      String? buildCombinedNotes({String? extra}) {
+        final parts = <String>[];
+        if (userNotes.isNotEmpty) parts.add(userNotes);
+        if (extra != null && extra.isNotEmpty) parts.add(extra);
+        return parts.isEmpty ? null : parts.join('\n');
+      }
+
+      final fxSummary = isCrossCurrencyTransfer
+          ? () {
+              final implied =
+                  destinationAmount!.toDisplayDouble() /
+                  amount.toDisplayDouble();
+              final feeTxt = hasFee ? ' • Fee: ${transferFee.format()}' : '';
+              return 'FX Transfer ($srcName → $dstName): ${amount.format()} → ${destinationAmount.format()}$feeTxt • Rate: 1 ${amount.currencyCode} = ${implied.toStringAsFixed(4)} ${destinationAmount.currencyCode}';
+            }()
+          : (hasFee ? 'Transfer fee: ${transferFee.format()}' : null);
+
+      final primaryNotes = buildCombinedNotes(extra: fxSummary);
 
       await _db.transaction((txn) async {
         await txn.insert('transactions', {
@@ -1288,16 +1363,82 @@ class SqliteSmartMoneyRepository implements SmartMoneyRepository {
           'occurred_at': occurredAt.toUtc().toIso8601String(),
           'category_id': categoryId,
           'source_account_id': sourceAccountId,
-          'destination_account_id': destinationAccountId,
+          'destination_account_id': isCrossCurrencyTransfer
+              ? null
+              : destinationAccountId,
           'person_id': personId,
           'household_id': householdId,
           'description': desc,
-          'notes': notes?.trim().isEmpty == true ? null : notes?.trim(),
-          'idempotency_key': idempotencyKey,
+          'notes': primaryNotes,
+          'idempotency_key': outKey,
           'is_reversed': 0,
           'created_at': nowIso,
           'updated_at': nowIso,
         });
+
+        // Cross-currency destination credit leg (exact manual amount in dest currency)
+        if (isCrossCurrencyTransfer) {
+          final inTxId = _uuid.v4();
+          await txn.insert('transactions', {
+            'id': inTxId,
+            'type': TransactionType.transfer.dbValue,
+            'amount_minor': destinationAmount!.minorUnits.toString(),
+            'currency_code': destinationAmount.currencyCode,
+            'occurred_at': occurredAt.toUtc().toIso8601String(),
+            'category_id': null,
+            'source_account_id': null,
+            'destination_account_id': destinationAccountId,
+            'person_id': personId,
+            'household_id': householdId,
+            'description': desc,
+            'notes': primaryNotes,
+            'idempotency_key': 'fxfer:$groupKey:in',
+            'is_reversed': 0,
+            'created_at': nowIso,
+            'updated_at': nowIso,
+          });
+          await _logChange(
+            txn,
+            'transaction',
+            inTxId,
+            'create',
+            'FX Transfer in: $desc (${destinationAmount.format()})',
+          );
+        }
+
+        // Optional transfer fee expense leg in source/main currency
+        if (hasFee) {
+          final feeTxId = _uuid.v4();
+          await txn.insert('transactions', {
+            'id': feeTxId,
+            'type': TransactionType.expense.dbValue,
+            'amount_minor': transferFee.minorUnits.toString(),
+            'currency_code': transferFee.currencyCode,
+            'occurred_at': occurredAt.toUtc().toIso8601String(),
+            'category_id': 'cat_other_exp',
+            'source_account_id': sourceAccountId,
+            'destination_account_id': null,
+            'person_id': personId,
+            'household_id': householdId,
+            'description': 'Transfer fee: $desc',
+            'notes': buildCombinedNotes(
+              extra: useFxGroup
+                  ? 'Linked fee for transfer ($srcName → $dstName)'
+                  : null,
+            ),
+            'idempotency_key': 'fxfer:$groupKey:fee',
+            'is_reversed': 0,
+            'created_at': nowIso,
+            'updated_at': nowIso,
+          });
+          await _logChange(
+            txn,
+            'transaction',
+            feeTxId,
+            'create',
+            'Transfer fee: $desc (${transferFee.format()})',
+          );
+        }
 
         for (final item in purchaseItems) {
           final productId = await _upsertProduct(
@@ -1336,7 +1477,9 @@ class SqliteSmartMoneyRepository implements SmartMoneyRepository {
           'transaction',
           txId,
           'create',
-          'Recorded ${type.label}: $desc (${amount.currencyCode})',
+          isCrossCurrencyTransfer
+              ? 'Recorded FX Transfer: $desc (${amount.format()} → ${destinationAmount!.format()})'
+              : 'Recorded ${type.label}: $desc (${amount.currencyCode})',
         );
       });
 
@@ -1348,12 +1491,14 @@ class SqliteSmartMoneyRepository implements SmartMoneyRepository {
           occurredAt: occurredAt.toUtc(),
           categoryId: categoryId,
           sourceAccountId: sourceAccountId,
-          destinationAccountId: destinationAccountId,
+          destinationAccountId: isCrossCurrencyTransfer
+              ? null
+              : destinationAccountId,
           personId: personId,
           householdId: householdId,
           description: desc,
-          notes: notes?.trim(),
-          idempotencyKey: idempotencyKey,
+          notes: primaryNotes,
+          idempotencyKey: outKey,
           items: savedItems,
           createdAt: now,
           updatedAt: now,
@@ -1526,6 +1671,23 @@ class SqliteSmartMoneyRepository implements SmartMoneyRepository {
           where: 'id = ?',
           whereArgs: [id],
         );
+        final idemKey = r['idempotency_key'] as String?;
+        if (idemKey != null && idemKey.startsWith('fxfer:')) {
+          final lastColon = idemKey.lastIndexOf(':');
+          if (lastColon > 6) {
+            final prefix = idemKey.substring(0, lastColon + 1);
+            await txn.update(
+              'transactions',
+              {
+                'is_reversed': 1,
+                'reversal_reason': cleanReason,
+                'updated_at': nowIso,
+              },
+              where: 'idempotency_key LIKE ? AND is_reversed = 0',
+              whereArgs: ['$prefix%'],
+            );
+          }
+        }
         if (r['linked_batch_id'] != null) {
           await txn.update(
             'shared_purchase_batches',
@@ -1543,11 +1705,22 @@ class SqliteSmartMoneyRepository implements SmartMoneyRepository {
           );
         }
         if (r['linked_loan_repayment_id'] != null) {
+          final repId = r['linked_loan_repayment_id'];
           await txn.update(
             'loan_repayments',
             {'status': 'reversed'},
             where: 'id = ?',
-            whereArgs: [r['linked_loan_repayment_id']],
+            whereArgs: [repId],
+          );
+          await txn.update(
+            'transactions',
+            {
+              'is_reversed': 1,
+              'reversal_reason': cleanReason,
+              'updated_at': nowIso,
+            },
+            where: 'linked_loan_repayment_id = ? AND is_reversed = 0',
+            whereArgs: [repId],
           );
         }
         await _logChange(
@@ -2571,6 +2744,8 @@ class SqliteSmartMoneyRepository implements SmartMoneyRepository {
     required Money feePart,
     String? notes,
     String? idempotencyKey,
+    Money? paymentAccountAmount,
+    Money? transferFee,
   }) async {
     if (!FinancialEngine.isRepaymentSplitValid(
       total: total,
@@ -2583,6 +2758,11 @@ class SqliteSmartMoneyRepository implements SmartMoneyRepository {
         ValidationFailure(
           'Repayment parts (Principal + Interest + Penalty + Fee) must equal total paid.',
         ),
+      );
+    }
+    if (transferFee != null && transferFee.isNegative) {
+      return const FailureResult(
+        ValidationFailure('Transfer fee cannot be negative.'),
       );
     }
     try {
@@ -2607,37 +2787,94 @@ class SqliteSmartMoneyRepository implements SmartMoneyRepository {
         if (paymentAccountId != null) {
           final acc = await txn.query(
             'accounts',
-            columns: ['currency_code'],
+            columns: ['name', 'currency_code'],
             where: 'id = ?',
             whereArgs: [paymentAccountId],
           );
           if (acc.isEmpty) {
             throw const NotFoundFailure('Payment account not found.');
           }
-          if (acc.first['currency_code'] != total.currencyCode) {
-            throw const CurrencyMismatchFailure(
-              'Payment account currency must match loan currency.',
+          final accCurrency = acc.first['currency_code'] as String;
+          final accName = acc.first['name'] as String;
+          final isCrossCurrency = accCurrency != total.currencyCode;
+          final Money debitAmount;
+          if (isCrossCurrency) {
+            if (paymentAccountAmount == null ||
+                !paymentAccountAmount.isPositive) {
+              throw ValidationFailure(
+                'Enter the exact amount deducted from $accName ($accCurrency).',
+              );
+            }
+            if (paymentAccountAmount.currencyCode != accCurrency) {
+              throw CurrencyMismatchFailure(
+                'Payment account amount currency (${paymentAccountAmount.currencyCode}) must match $accName ($accCurrency).',
+              );
+            }
+            debitAmount = paymentAccountAmount;
+          } else {
+            debitAmount = total;
+          }
+
+          final hasFee = transferFee != null && transferFee.isPositive;
+          if (hasFee && transferFee.currencyCode != accCurrency) {
+            throw CurrencyMismatchFailure(
+              'Transfer fee currency (${transferFee.currencyCode}) must match $accName ($accCurrency).',
             );
           }
+
+          final userNotes = notes?.trim() ?? '';
+          final noteParts = <String>[
+            if (userNotes.isNotEmpty) userNotes,
+            if (isCrossCurrency)
+              'Loan FX Payment ($accName → ${loan['name']}): ${debitAmount.format()} → ${total.format()}${hasFee ? ' • Fee: ${transferFee.format()}' : ''}'
+            else if (hasFee)
+              'Transfer fee: ${transferFee.format()}',
+          ];
+          final combinedNotes = noteParts.isEmpty ? null : noteParts.join('\n');
+
           txId = _uuid.v4();
           await txn.insert('transactions', {
             'id': txId,
             'type': TransactionType.expense.dbValue,
-            'amount_minor': total.minorUnits.toString(),
-            'currency_code': total.currencyCode,
+            'amount_minor': debitAmount.minorUnits.toString(),
+            'currency_code': debitAmount.currencyCode,
             'occurred_at': paidAt.toUtc().toIso8601String(),
             'category_id': 'cat_loan_emi',
             'source_account_id': paymentAccountId,
             'person_id': loan['person_id'],
             'household_id': loan['household_id'],
             'description': 'Loan repayment: ${loan['name']}',
-            'notes': notes?.trim().isEmpty == true ? null : notes?.trim(),
+            'notes': combinedNotes,
             'idempotency_key': idempotencyKey,
             'linked_loan_repayment_id': repId,
             'is_reversed': 0,
             'created_at': nowIso,
             'updated_at': nowIso,
           });
+
+          if (hasFee) {
+            final feeTxId = _uuid.v4();
+            await txn.insert('transactions', {
+              'id': feeTxId,
+              'type': TransactionType.expense.dbValue,
+              'amount_minor': transferFee.minorUnits.toString(),
+              'currency_code': transferFee.currencyCode,
+              'occurred_at': paidAt.toUtc().toIso8601String(),
+              'category_id': 'cat_other_exp',
+              'source_account_id': paymentAccountId,
+              'person_id': loan['person_id'],
+              'household_id': loan['household_id'],
+              'description': 'Transfer fee: Loan repayment (${loan['name']})',
+              'notes': combinedNotes,
+              'idempotency_key': idempotencyKey != null
+                  ? '$idempotencyKey:fee'
+                  : null,
+              'linked_loan_repayment_id': repId,
+              'is_reversed': 0,
+              'created_at': nowIso,
+              'updated_at': nowIso,
+            });
+          }
         }
 
         await txn.insert('loan_repayments', {
@@ -2759,6 +2996,17 @@ class SqliteSmartMoneyRepository implements SmartMoneyRepository {
           where: 'id = ?',
           whereArgs: [id],
         );
+        // Reverse all linked ledger entries (repayment leg + optional transfer fee leg)
+        await txn.update(
+          'transactions',
+          {
+            'is_reversed': 1,
+            'reversal_reason': cleanReason,
+            'updated_at': nowIso,
+          },
+          where: 'linked_loan_repayment_id = ? AND is_reversed = 0',
+          whereArgs: [id],
+        );
         final linkedTxId = rep['linked_transaction_id'] as String?;
         if (linkedTxId != null) {
           await txn.update(
@@ -2768,7 +3016,7 @@ class SqliteSmartMoneyRepository implements SmartMoneyRepository {
               'reversal_reason': cleanReason,
               'updated_at': nowIso,
             },
-            where: 'id = ?',
+            where: 'id = ? AND is_reversed = 0',
             whereArgs: [linkedTxId],
           );
         }

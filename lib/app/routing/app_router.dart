@@ -211,11 +211,13 @@ GoRouter createSmartMoneyRouter() {
           final typeStr = state.uri.queryParameters['type'];
           final withItems = state.uri.queryParameters['items'] == 'true';
           final accountId = state.uri.queryParameters['accountId'];
+          final loanId = state.uri.queryParameters['loanId'];
           final type = TransactionType.fromDb(typeStr ?? 'expense');
           return TransactionFormPage(
             initialType: type,
             includeItems: withItems,
             initialAccountId: accountId,
+            initialLoanId: loanId,
           );
         },
       ),

@@ -1,13 +1,14 @@
-import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:intl/intl.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:uuid/uuid.dart';
 
 import '../../../app/providers.dart';
 import '../../../app/shell/smart_money_shell.dart';
 import '../../../core/design_system/components/compact_components.dart';
 import '../../../core/finance/domain_models.dart';
+import '../../../core/finance/financial_engine.dart';
 import '../../../core/finance/money.dart';
 
 class LoanRepaymentFormPage extends ConsumerStatefulWidget {
@@ -27,6 +28,8 @@ class _LoanRepaymentFormPageState extends ConsumerState<LoanRepaymentFormPage> {
   final _interestCtrl = TextEditingController(text: '0');
   final _penaltyCtrl = TextEditingController(text: '0');
   final _feeCtrl = TextEditingController(text: '0');
+  final _sourceAmountCtrl = TextEditingController();
+  final _transferFeeCtrl = TextEditingController();
   final _notesCtrl = TextEditingController();
   bool _saving = false;
   String? _error;
@@ -45,6 +48,8 @@ class _LoanRepaymentFormPageState extends ConsumerState<LoanRepaymentFormPage> {
     _interestCtrl.dispose();
     _penaltyCtrl.dispose();
     _feeCtrl.dispose();
+    _sourceAmountCtrl.dispose();
+    _transferFeeCtrl.dispose();
     _notesCtrl.dispose();
     super.dispose();
   }
@@ -85,13 +90,15 @@ class _LoanRepaymentFormPageState extends ConsumerState<LoanRepaymentFormPage> {
               orElse: () => activeLoans.first,
             );
             final code = loan.currencyCode;
-            final matchingAccounts = snap.accounts
-                .where(
-                  (a) =>
-                      a.status == AccountStatus.active &&
-                      a.currencyCode == code,
-                )
+            final allActiveAccounts = snap.accounts
+                .where((a) => a.status == AccountStatus.active)
                 .toList();
+            final selectedAccount = allActiveAccounts
+                .where((a) => a.id == _accountId)
+                .firstOrNull;
+            final isCrossCurrency =
+                selectedAccount != null && selectedAccount.currencyCode != code;
+            final srcCode = selectedAccount?.currencyCode ?? code;
 
             final p =
                 Money.tryParse(_principalCtrl.text, code) ?? Money.zero(code);
@@ -102,6 +109,14 @@ class _LoanRepaymentFormPageState extends ConsumerState<LoanRepaymentFormPage> {
             final fee = Money.tryParse(_feeCtrl.text, code) ?? Money.zero(code);
             final total = p + i + pen + fee;
 
+            final fxHint = (isCrossCurrency && total.isPositive)
+                ? FinancialEngine.tryConvert(
+                    amount: total,
+                    targetCurrency: srcCode,
+                    rates: snap.exchangeRates,
+                  )
+                : null;
+
             return ListView(
               padding: const EdgeInsets.all(10),
               children: [
@@ -110,6 +125,7 @@ class _LoanRepaymentFormPageState extends ConsumerState<LoanRepaymentFormPage> {
                     children: [
                       DropdownButtonFormField<String>(
                         initialValue: loan.id,
+                        isExpanded: true,
                         decoration: const InputDecoration(labelText: 'Loan *'),
                         items: activeLoans
                             .map(
@@ -121,27 +137,35 @@ class _LoanRepaymentFormPageState extends ConsumerState<LoanRepaymentFormPage> {
                             .toList(),
                         onChanged: (v) => setState(() {
                           _loanId = v;
-                          _accountId = null;
+                          _sourceAmountCtrl.clear();
                         }),
                       ),
                       const SizedBox(height: 8),
                       DropdownButtonFormField<String?>(
-                        initialValue: _accountId,
+                        initialValue:
+                            allActiveAccounts.any((a) => a.id == _accountId)
+                            ? _accountId
+                            : null,
+                        isExpanded: true,
                         decoration: const InputDecoration(
-                          labelText: 'Paid from account (optional)',
+                          labelText: 'Paid from account (any currency)',
                         ),
                         items: [
                           const DropdownMenuItem(
                             value: null,
                             child: Text('Track on loan only'),
                           ),
-                          for (final a in matchingAccounts)
+                          for (final a in allActiveAccounts)
                             DropdownMenuItem(
                               value: a.id,
                               child: Text('${a.name} (${a.currencyCode})'),
                             ),
                         ],
-                        onChanged: (v) => setState(() => _accountId = v),
+                        onChanged: (v) => setState(() {
+                          _accountId = v;
+                          _sourceAmountCtrl.clear();
+                          _transferFeeCtrl.clear();
+                        }),
                       ),
                       const SizedBox(height: 8),
                       Row(
@@ -200,13 +224,56 @@ class _LoanRepaymentFormPageState extends ConsumerState<LoanRepaymentFormPage> {
                                     decimal: true,
                                   ),
                               decoration: InputDecoration(
-                                labelText: 'Fees ($code)',
+                                labelText: 'Loan Fees ($code)',
                               ),
                               onChanged: (_) => setState(() {}),
                             ),
                           ),
                         ],
                       ),
+                      if (isCrossCurrency) ...[
+                        const SizedBox(height: 8),
+                        TextField(
+                          controller: _sourceAmountCtrl,
+                          keyboardType: const TextInputType.numberWithOptions(
+                            decimal: true,
+                          ),
+                          decoration: InputDecoration(
+                            labelText:
+                                'Amount deducted from ${selectedAccount.name} ($srcCode) *',
+                            prefixText: '${CurrencyCatalog.symbolOf(srcCode)} ',
+                            suffix: fxHint != null
+                                ? InkWell(
+                                    onTap: () => setState(() {
+                                      _sourceAmountCtrl.text = fxHint.converted
+                                          .toPlainString();
+                                    }),
+                                    child: Text(
+                                      'Use ~${fxHint.converted.toPlainString()}',
+                                      style: const TextStyle(
+                                        fontSize: 10.5,
+                                        fontWeight: FontWeight.w700,
+                                        decoration: TextDecoration.underline,
+                                      ),
+                                    ),
+                                  )
+                                : null,
+                          ),
+                        ),
+                      ],
+                      if (selectedAccount != null) ...[
+                        const SizedBox(height: 8),
+                        TextField(
+                          controller: _transferFeeCtrl,
+                          keyboardType: const TextInputType.numberWithOptions(
+                            decimal: true,
+                          ),
+                          decoration: InputDecoration(
+                            labelText: 'Transfer fee ($srcCode, optional)',
+                            prefixText: '${CurrencyCatalog.symbolOf(srcCode)} ',
+                          ),
+                        ),
+                      ],
                       const SizedBox(height: 8),
                       OutlinedButton.icon(
                         onPressed: () async {
@@ -239,13 +306,16 @@ class _LoanRepaymentFormPageState extends ConsumerState<LoanRepaymentFormPage> {
                   child: Row(
                     mainAxisAlignment: MainAxisAlignment.spaceBetween,
                     children: [
-                      const Text(
-                        'Total Repayment (P + I + Pen + Fee)',
-                        style: TextStyle(
-                          fontSize: 12,
-                          fontWeight: FontWeight.w600,
+                      const Flexible(
+                        child: Text(
+                          'Total Repayment (P + I + Pen + Fee)',
+                          style: TextStyle(
+                            fontSize: 12,
+                            fontWeight: FontWeight.w600,
+                          ),
                         ),
                       ),
+                      const SizedBox(width: 6),
                       Text(
                         total.format(),
                         style: const TextStyle(
@@ -264,7 +334,16 @@ class _LoanRepaymentFormPageState extends ConsumerState<LoanRepaymentFormPage> {
                 FilledButton.icon(
                   onPressed: _saving
                       ? null
-                      : () => _submit(loan.id, code, p, i, pen, fee, total),
+                      : () => _submit(
+                          loan.id,
+                          code,
+                          p,
+                          i,
+                          pen,
+                          fee,
+                          total,
+                          selectedAccount,
+                        ),
                   icon: const Icon(Icons.check_rounded, size: 18),
                   label: Text(_saving ? 'Saving...' : 'Record Repayment'),
                 ),
@@ -284,11 +363,38 @@ class _LoanRepaymentFormPageState extends ConsumerState<LoanRepaymentFormPage> {
     Money pen,
     Money fee,
     Money total,
+    AccountEntity? selectedAccount,
   ) async {
     if (!total.isPositive) {
       setState(() => _error = 'Total repayment must be greater than zero.');
       return;
     }
+
+    Money? paymentAccountAmount;
+    Money? transferFee;
+    if (selectedAccount != null) {
+      final srcCode = selectedAccount.currencyCode;
+      if (srcCode != code) {
+        paymentAccountAmount = Money.tryParse(_sourceAmountCtrl.text, srcCode);
+        if (paymentAccountAmount == null || !paymentAccountAmount.isPositive) {
+          setState(
+            () => _error =
+                'Enter the exact amount deducted from ${selectedAccount.name} ($srcCode).',
+          );
+          return;
+        }
+      }
+      if (_transferFeeCtrl.text.trim().isNotEmpty) {
+        transferFee = Money.tryParse(_transferFeeCtrl.text, srcCode);
+        if (transferFee == null || transferFee.isNegative) {
+          setState(
+            () => _error = 'Enter a valid transfer fee (or leave blank).',
+          );
+          return;
+        }
+      }
+    }
+
     setState(() {
       _saving = true;
       _error = null;
@@ -306,6 +412,10 @@ class _LoanRepaymentFormPageState extends ConsumerState<LoanRepaymentFormPage> {
           feePart: fee,
           notes: _notesCtrl.text,
           idempotencyKey: _idempotencyKey,
+          paymentAccountAmount: paymentAccountAmount,
+          transferFee: transferFee != null && transferFee.isPositive
+              ? transferFee
+              : null,
         );
     if (!mounted) return;
     res.fold(

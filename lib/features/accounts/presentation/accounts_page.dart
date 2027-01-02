@@ -241,6 +241,14 @@ class _AccountsPageState extends ConsumerState<AccountsPage> {
                             ),
                             const SizedBox(width: 5),
                             CurrencyBadge(code: acc.currencyCode),
+                            if (acc.currencyCode != reporting) ...[
+                              const SizedBox(width: 4),
+                              StatusBadge(
+                                label: 'Separate',
+                                color: tokens.transfer,
+                                icon: Icons.public_rounded,
+                              ),
+                            ],
                             if (acc.status == AccountStatus.archived) ...[
                               const SizedBox(width: 4),
                               StatusBadge(

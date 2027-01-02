@@ -1247,13 +1247,45 @@ class FinancialEngine {
                 !accountIds.contains(tx.sourceAccountId))) {
           orphans.add(tx.id);
         }
-        if (tx.type == TransactionType.transfer &&
-            (tx.sourceAccountId == null ||
-                tx.destinationAccountId == null ||
+        if (tx.type == TransactionType.transfer) {
+          final key = tx.idempotencyKey;
+          if (key != null && key.startsWith('fxfer:') && key.endsWith(':out')) {
+            final prefix = key.substring(0, key.length - 4);
+            final hasInLeg = activeTx.any(
+              (other) =>
+                  other.type == TransactionType.transfer &&
+                  other.idempotencyKey == '$prefix:in' &&
+                  other.destinationAccountId != null &&
+                  accountIds.contains(other.destinationAccountId),
+            );
+            if (tx.sourceAccountId == null ||
                 !accountIds.contains(tx.sourceAccountId) ||
+                !hasInLeg) {
+              orphans.add(tx.id);
+            }
+          } else if (key != null &&
+              key.startsWith('fxfer:') &&
+              key.endsWith(':in')) {
+            final prefix = key.substring(0, key.length - 3);
+            final hasOutLeg = activeTx.any(
+              (other) =>
+                  other.type == TransactionType.transfer &&
+                  other.idempotencyKey == '$prefix:out' &&
+                  other.sourceAccountId != null &&
+                  accountIds.contains(other.sourceAccountId),
+            );
+            if (tx.destinationAccountId == null ||
                 !accountIds.contains(tx.destinationAccountId) ||
-                tx.sourceAccountId == tx.destinationAccountId)) {
-          orphans.add(tx.id);
+                !hasOutLeg) {
+              orphans.add(tx.id);
+            }
+          } else if (tx.sourceAccountId == null ||
+              tx.destinationAccountId == null ||
+              !accountIds.contains(tx.sourceAccountId) ||
+              !accountIds.contains(tx.destinationAccountId) ||
+              tx.sourceAccountId == tx.destinationAccountId) {
+            orphans.add(tx.id);
+          }
         }
       }
       findings.add(
