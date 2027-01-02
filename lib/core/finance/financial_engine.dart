@@ -109,6 +109,28 @@ class InvestmentPerformance {
   final ValuationSource? valuationSource;
 }
 
+class LoanCalculationBreakdown {
+  const LoanCalculationBreakdown({
+    required this.scheduledPayment,
+    required this.finalBalloonPayment,
+    required this.totalInterest,
+    required this.totalPayable,
+    required this.numberOfPayments,
+    required this.periodRatePercent,
+    required this.endDate,
+    required this.formulaLabel,
+  });
+
+  final Money scheduledPayment;
+  final Money finalBalloonPayment;
+  final Money totalInterest;
+  final Money totalPayable;
+  final int numberOfPayments;
+  final double periodRatePercent;
+  final DateTime endDate;
+  final String formulaLabel;
+}
+
 class LoanScheduleRow {
   const LoanScheduleRow({
     required this.installmentNumber,
@@ -545,128 +567,300 @@ class FinancialEngine {
     );
   }
 
-  /// Calculates periodic EMI/payment for Reducing Balance, Flat Rate, or Bullet loans.
+  /// Exact effective interest rate per payment period aligned to compounding basis.
+  static double effectiveRatePerPayment({
+    required int annualRateBps,
+    required PaymentFrequency compoundingFrequency,
+    required PaymentFrequency paymentFrequency,
+  }) {
+    final annualRate = annualRateBps / 10000.0;
+    if (annualRate <= 0) return 0.0;
+    final m = compoundingFrequency.periodsPerYear.toDouble();
+    final f = paymentFrequency.periodsPerYear.toDouble();
+    if (compoundingFrequency == paymentFrequency) {
+      return annualRate / f;
+    }
+    return math.pow(1.0 + (annualRate / m), m / f).toDouble() - 1.0;
+  }
+
+  /// Complete transparent calculation breakdown for any loan configuration.
+  static LoanCalculationBreakdown calculateLoanBreakdown({
+    required Money principal,
+    required int annualRateBps,
+    required int termMonths,
+    required LoanInterestMethod method,
+    PaymentFrequency compoundingFrequency = PaymentFrequency.monthly,
+    PaymentFrequency paymentFrequency = PaymentFrequency.monthly,
+    DateTime? startDate,
+  }) {
+    final code = principal.currencyCode;
+    final prec = principal.precision;
+    final zero = Money.zero(code, precision: prec);
+    if (termMonths <= 0 || !principal.isPositive) {
+      final base = startDate ?? DateTime.now().toUtc();
+      return LoanCalculationBreakdown(
+        scheduledPayment: zero,
+        finalBalloonPayment: zero,
+        totalInterest: zero,
+        totalPayable: principal,
+        numberOfPayments: 0,
+        periodRatePercent: 0,
+        endDate: base,
+        formulaLabel: method.label,
+      );
+    }
+
+    final n = paymentFrequency.scheduledPaymentCount(termMonths);
+    final years = termMonths / 12.0;
+    final rAnnual = annualRateBps / 10000.0;
+    final p = principal.toDisplayDouble();
+    final endDate = DateTime.utc(
+      (startDate ?? DateTime.now()).year,
+      (startDate ?? DateTime.now()).month + termMonths,
+      (startDate ?? DateTime.now()).day,
+    );
+
+    Money toMoney(double val) {
+      final safe = val.isFinite && val > 0 ? val : 0.0;
+      return Money.fromMinor(
+        ScaledDecimal.parse(safe.toStringAsFixed(6)).toMinorUnits(prec),
+        code,
+        precision: prec,
+      );
+    }
+
+    final rPay = effectiveRatePerPayment(
+      annualRateBps: annualRateBps,
+      compoundingFrequency: compoundingFrequency,
+      paymentFrequency: paymentFrequency,
+    );
+
+    switch (method) {
+      case LoanInterestMethod.simpleInterest:
+        final totalIntVal = p * rAnnual * years;
+        final totalInt = toMoney(totalIntVal);
+        final periodicInt = toMoney(totalIntVal / n);
+        return LoanCalculationBreakdown(
+          scheduledPayment: periodicInt,
+          finalBalloonPayment: principal + periodicInt,
+          totalInterest: totalInt,
+          totalPayable: principal + totalInt,
+          numberOfPayments: n,
+          periodRatePercent: (rAnnual / paymentFrequency.periodsPerYear) * 100,
+          endDate: endDate,
+          formulaLabel: 'I = P × r × t  (principal repaid at maturity)',
+        );
+
+      case LoanInterestMethod.compoundInterest:
+        final m = compoundingFrequency.periodsPerYear.toDouble();
+        final amountVal = rAnnual <= 0
+            ? p
+            : p * math.pow(1.0 + (rAnnual / m), m * years).toDouble();
+        final totalPay = toMoney(amountVal);
+        final totalInt = totalPay > principal ? totalPay - principal : zero;
+        return LoanCalculationBreakdown(
+          scheduledPayment: totalPay,
+          finalBalloonPayment: totalPay,
+          totalInterest: totalInt,
+          totalPayable: totalPay,
+          numberOfPayments: 1,
+          periodRatePercent: (rAnnual / m) * 100,
+          endDate: endDate,
+          formulaLabel:
+              'A = P × (1 + r/${compoundingFrequency.periodsPerYear})^(${compoundingFrequency.periodsPerYear}×t)',
+        );
+
+      case LoanInterestMethod.bullet:
+        final intPerPeriod = toMoney(p * rPay);
+        final totalInt = toMoney(p * rPay * n);
+        return LoanCalculationBreakdown(
+          scheduledPayment: intPerPeriod,
+          finalBalloonPayment: principal + intPerPeriod,
+          totalInterest: totalInt,
+          totalPayable: principal + totalInt,
+          numberOfPayments: n,
+          periodRatePercent: rPay * 100,
+          endDate: endDate,
+          formulaLabel: 'Interest-only each period; full principal at maturity',
+        );
+
+      case LoanInterestMethod.flatRate:
+        final totalInt = principal.multiplyByDecimal(
+          ScaledDecimal.fromBasisPoints(annualRateBps) *
+              ScaledDecimal.fromInt(termMonths).divideByInt(12),
+        );
+        final totalPay = principal + totalInt;
+        final perPeriod = Money.fromMinor(
+          totalPay.toScaledDecimal().divideByInt(n).toMinorUnits(prec),
+          code,
+          precision: prec,
+        );
+        return LoanCalculationBreakdown(
+          scheduledPayment: perPeriod,
+          finalBalloonPayment: perPeriod,
+          totalInterest: totalInt,
+          totalPayable: totalPay,
+          numberOfPayments: n,
+          periodRatePercent: (rAnnual / paymentFrequency.periodsPerYear) * 100,
+          endDate: endDate,
+          formulaLabel: 'EMI = (P + P × r × t) / N  (flat interest)',
+        );
+
+      case LoanInterestMethod.emi:
+      case LoanInterestMethod.reducingBalance:
+        if (rPay <= 0) {
+          final perPeriod = Money.fromMinor(
+            principal.toScaledDecimal().divideByInt(n).toMinorUnits(prec),
+            code,
+            precision: prec,
+          );
+          return LoanCalculationBreakdown(
+            scheduledPayment: perPeriod,
+            finalBalloonPayment: perPeriod,
+            totalInterest: zero,
+            totalPayable: principal,
+            numberOfPayments: n,
+            periodRatePercent: 0,
+            endDate: endDate,
+            formulaLabel: 'EMI = P / N  (0% interest)',
+          );
+        }
+        final factor = math.pow(1.0 + rPay, n).toDouble();
+        final emiVal = p * rPay * factor / (factor - 1.0);
+        final emiMoney = toMoney(emiVal);
+        final totalPayVal = emiVal * n;
+        final totalPay = toMoney(totalPayVal);
+        final totalInt = totalPay > principal ? totalPay - principal : zero;
+        return LoanCalculationBreakdown(
+          scheduledPayment: emiMoney,
+          finalBalloonPayment: emiMoney,
+          totalInterest: totalInt,
+          totalPayable: totalPay,
+          numberOfPayments: n,
+          periodRatePercent: rPay * 100,
+          endDate: endDate,
+          formulaLabel:
+              'EMI = P·r·(1+r)^N / ((1+r)^N − 1)  (${compoundingFrequency.label} comp.)',
+        );
+    }
+  }
+
+  /// Calculates periodic EMI/payment for all 6 loan methods.
   static Money calculateLoanEmi({
     required Money principal,
     required int annualRateBps,
     required int termMonths,
     required LoanInterestMethod method,
     PaymentFrequency frequency = PaymentFrequency.monthly,
+    PaymentFrequency? compoundingFrequency,
   }) {
-    if (termMonths <= 0) return Money.zero(principal.currencyCode);
-    final monthsPerPeriod = 12 ~/ frequency.periodsPerYear;
-    final numPeriods = math.max(1, (termMonths / monthsPerPeriod).ceil());
-    final annualRate = ScaledDecimal.fromBasisPoints(annualRateBps);
-    final periodRate = annualRate.divideByInt(frequency.periodsPerYear);
-
-    if (method == LoanInterestMethod.bullet) {
-      // Interest-only periodic installment; principal due at maturity.
-      final interest = principal.multiplyByDecimal(periodRate);
-      return interest;
-    }
-
-    if (method == LoanInterestMethod.flatRate) {
-      final totalYears = ScaledDecimal.fromInt(termMonths).divideByInt(12);
-      final totalInterest = principal.multiplyByDecimal(
-        annualRate * totalYears,
-      );
-      final totalPayable = principal + totalInterest;
-      final perPeriod = totalPayable.toScaledDecimal().divideByInt(numPeriods);
-      return Money.fromMinor(
-        perPeriod.toMinorUnits(principal.precision),
-        principal.currencyCode,
-        precision: principal.precision,
-      );
-    }
-
-    // Reducing balance standard annuity formula (computed with high precision double ONLY for pow,
-    // then rounded deterministically into exact Money minor units).
-    if (annualRateBps == 0) {
-      final perPeriod = principal.toScaledDecimal().divideByInt(numPeriods);
-      return Money.fromMinor(
-        perPeriod.toMinorUnits(principal.precision),
-        principal.currencyCode,
-        precision: principal.precision,
-      );
-    }
-    final r = annualRateBps / 10000.0 / frequency.periodsPerYear;
-    final p = principal.toDisplayDouble();
-    final factor = math.pow(1 + r, numPeriods);
-    final emiVal = p * r * factor / (factor - 1);
-    final dec = ScaledDecimal.parse(emiVal.toStringAsFixed(6));
-    return Money.fromMinor(
-      dec.toMinorUnits(principal.precision),
-      principal.currencyCode,
-      precision: principal.precision,
-    );
+    return calculateLoanBreakdown(
+      principal: principal,
+      annualRateBps: annualRateBps,
+      termMonths: termMonths,
+      method: method,
+      compoundingFrequency: compoundingFrequency ?? frequency,
+      paymentFrequency: frequency,
+    ).scheduledPayment;
   }
 
-  /// Generates amortization schedule for a loan.
+  /// Generates exact amortization / maturity schedule for ALL 6 loan methods.
   static List<LoanScheduleRow> generateLoanSchedule(LoanEntity loan) {
     final rows = <LoanScheduleRow>[];
     if (loan.termMonths <= 0) return rows;
-    final monthsPerPeriod = 12 ~/ loan.paymentFrequency.periodsPerYear;
-    final numPeriods = math.max(1, (loan.termMonths / monthsPerPeriod).ceil());
-    final annualRate = ScaledDecimal.fromBasisPoints(loan.annualRateBps);
-    final periodRate = annualRate.divideByInt(
-      loan.paymentFrequency.periodsPerYear,
+    final code = loan.currencyCode;
+    final prec = loan.principal.precision;
+    final zero = Money.zero(code, precision: prec);
+    final n = loan.paymentFrequency.scheduledPaymentCount(loan.termMonths);
+    final breakdown = calculateLoanBreakdown(
+      principal: loan.principal,
+      annualRateBps: loan.annualRateBps,
+      termMonths: loan.termMonths,
+      method: loan.method,
+      compoundingFrequency: loan.accrualFrequency,
+      paymentFrequency: loan.paymentFrequency,
+      startDate: loan.startDate,
+    );
+
+    // Compound interest single maturity schedule
+    if (loan.method == LoanInterestMethod.compoundInterest) {
+      final dueDate =
+          loan.endDate ??
+          DateTime.utc(
+            loan.startDate.year,
+            loan.startDate.month + loan.termMonths,
+            loan.startDate.day,
+          );
+      rows.add(
+        LoanScheduleRow(
+          installmentNumber: 1,
+          dueDate: dueDate,
+          openingPrincipal: loan.principal,
+          principalComponent: loan.principal,
+          interestComponent: breakdown.totalInterest,
+          totalPayment: breakdown.totalPayable,
+          closingPrincipal: zero,
+        ),
+      );
+      return rows;
+    }
+
+    final rPay = effectiveRatePerPayment(
+      annualRateBps: loan.annualRateBps,
+      compoundingFrequency: loan.accrualFrequency,
+      paymentFrequency: loan.paymentFrequency,
+    );
+    final emi = loan.emi.isPositive ? loan.emi : breakdown.scheduledPayment;
+
+    final flatPrincipalPerPeriod = Money.fromMinor(
+      loan.principal.toScaledDecimal().divideByInt(n).toMinorUnits(prec),
+      code,
+      precision: prec,
+    );
+    final flatInterestPerPeriod = Money.fromMinor(
+      breakdown.totalInterest
+          .toScaledDecimal()
+          .divideByInt(n)
+          .toMinorUnits(prec),
+      code,
+      precision: prec,
     );
 
     var balance = loan.principal;
-    final emi = loan.emi.isPositive
-        ? loan.emi
-        : calculateLoanEmi(
-            principal: loan.principal,
-            annualRateBps: loan.annualRateBps,
-            termMonths: loan.termMonths,
-            method: loan.method,
-            frequency: loan.paymentFrequency,
-          );
-
-    final flatPrincipalPerPeriod = Money.fromMinor(
-      loan.principal
-          .toScaledDecimal()
-          .divideByInt(numPeriods)
-          .toMinorUnits(loan.principal.precision),
-      loan.currencyCode,
-      precision: loan.principal.precision,
-    );
-    final flatInterestPerPeriod = Money.fromMinor(
-      (loan.principal.multiplyByDecimal(
-            annualRate * ScaledDecimal.fromInt(loan.termMonths).divideByInt(12),
-          ))
-          .toScaledDecimal()
-          .divideByInt(numPeriods)
-          .toMinorUnits(loan.principal.precision),
-      loan.currencyCode,
-      precision: loan.principal.precision,
-    );
-
-    for (var i = 1; i <= numPeriods; i++) {
-      final dueDate = DateTime.utc(
-        loan.startDate.year,
-        loan.startDate.month + i * monthsPerPeriod,
-        loan.startDate.day,
-      );
+    for (var i = 1; i <= n; i++) {
+      final dueDate = loan.paymentFrequency.addInterval(loan.startDate, i);
       Money interestPart;
       Money principalPart;
+
       if (loan.method == LoanInterestMethod.flatRate) {
         interestPart = flatInterestPerPeriod;
-        principalPart = (i == numPeriods) ? balance : flatPrincipalPerPeriod;
+        principalPart = (i == n) ? balance : flatPrincipalPerPeriod;
+      } else if (loan.method == LoanInterestMethod.simpleInterest) {
+        interestPart = flatInterestPerPeriod;
+        principalPart = (i == n) ? balance : zero;
       } else if (loan.method == LoanInterestMethod.bullet) {
-        interestPart = balance.multiplyByDecimal(periodRate);
-        principalPart = (i == numPeriods)
-            ? balance
-            : Money.zero(loan.currencyCode);
+        final intVal = balance.toDisplayDouble() * rPay;
+        interestPart = Money.fromMinor(
+          ScaledDecimal.parse(intVal.toStringAsFixed(6)).toMinorUnits(prec),
+          code,
+          precision: prec,
+        );
+        principalPart = (i == n) ? balance : zero;
       } else {
-        interestPart = balance.multiplyByDecimal(periodRate);
-        if (i == numPeriods || emi <= interestPart) {
+        final intVal = balance.toDisplayDouble() * rPay;
+        interestPart = Money.fromMinor(
+          ScaledDecimal.parse(intVal.toStringAsFixed(6)).toMinorUnits(prec),
+          code,
+          precision: prec,
+        );
+        if (i == n || emi <= interestPart) {
           principalPart = balance;
         } else {
           final candidate = emi - interestPart;
           principalPart = candidate > balance ? balance : candidate;
         }
       }
+
       final closing = balance - principalPart;
       rows.add(
         LoanScheduleRow(
@@ -676,13 +870,15 @@ class FinancialEngine {
           principalComponent: principalPart,
           interestComponent: interestPart,
           totalPayment: principalPart + interestPart,
-          closingPrincipal: closing.isNegative
-              ? Money.zero(loan.currencyCode)
-              : closing,
+          closingPrincipal: closing.isNegative ? zero : closing,
         ),
       );
-      balance = closing.isNegative ? Money.zero(loan.currencyCode) : closing;
-      if (balance.isZero && loan.method != LoanInterestMethod.bullet) break;
+      balance = closing.isNegative ? zero : closing;
+      if (balance.isZero &&
+          loan.method != LoanInterestMethod.bullet &&
+          loan.method != LoanInterestMethod.simpleInterest) {
+        break;
+      }
     }
     return rows;
   }

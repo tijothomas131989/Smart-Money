@@ -2018,6 +2018,42 @@ class ReportBuildersCore {
             ),
           ],
         ),
+        if (lps.any(
+          (lp) =>
+              lp.loan.accountNumber != null ||
+              lp.loan.countryName != null ||
+              (lp.loan.collateral != null && !lp.loan.collateral!.isEmpty),
+        ))
+          ReportSection(
+            key: 'loan_collateral_terms',
+            title: 'Loan Accounts, Terms & Pledged Collateral',
+            tables: [
+              ReportTableData(
+                headers: const [
+                  'Loan',
+                  'Lender / Bank',
+                  'A/C Number',
+                  'Country',
+                  'Rate Basis',
+                  'Compounding',
+                  'Collateral / Gold / Docs',
+                ],
+                columnFlex: const [1.0, 1.0, 0.9, 0.7, 0.9, 0.7, 1.8],
+                rows: [
+                  for (final lp in lps)
+                    [
+                      lp.loan.name,
+                      lp.loan.institution ?? '-',
+                      lp.loan.accountNumber ?? '-',
+                      lp.loan.countryName ?? '-',
+                      '${(lp.loan.effectiveStatedRateBps / 100).toStringAsFixed(2)}% ${lp.loan.rateBasis.label}',
+                      lp.loan.accrualFrequency.label,
+                      lp.loan.collateral?.toSummary() ?? '-',
+                    ],
+                ],
+              ),
+            ],
+          ),
         if (repRows.isNotEmpty)
           ReportSection(
             key: 'loan_repayments',

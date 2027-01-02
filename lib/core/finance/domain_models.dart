@@ -1,3 +1,5 @@
+import 'dart:convert' show jsonDecode, jsonEncode;
+
 import 'package:equatable/equatable.dart';
 
 import 'money.dart';
@@ -163,10 +165,13 @@ enum ValuationSource {
 
 enum LoanType {
   personal('personal', 'Personal Loan'),
+  money('money', 'Money Loan'),
   business('business', 'Business Loan'),
   car('car', 'Car Loan'),
   house('house', 'House Loan'),
   gold('gold', 'Gold Loan'),
+  farm('farm', 'Farm / Agri Loan'),
+  education('education', 'Education Loan'),
   other('other', 'Other Loan');
 
   const LoanType(this.dbValue, this.label);
@@ -180,9 +185,12 @@ enum LoanType {
 }
 
 enum LoanInterestMethod {
-  reducingBalance('reducing_balance', 'Reducing balance'),
-  flatRate('flat_rate', 'Flat rate'),
-  bullet('bullet', 'Bullet loan');
+  emi('emi', 'EMI (Equated Installment)'),
+  reducingBalance('reducing_balance', 'Reducing Balance Loan'),
+  flatRate('flat_rate', 'Flat Rate Loan'),
+  simpleInterest('simple_interest', 'Simple Interest Loan'),
+  compoundInterest('compound_interest', 'Compound Interest Loan'),
+  bullet('bullet', 'Bullet Loan (Interest-only)');
 
   const LoanInterestMethod(this.dbValue, this.label);
   final String dbValue;
@@ -195,15 +203,86 @@ enum LoanInterestMethod {
       );
 }
 
-enum PaymentFrequency {
+enum InterestRateBasis {
+  daily('daily', 'Daily', 365),
+  weekly('weekly', 'Weekly', 52),
   monthly('monthly', 'Monthly', 12),
   quarterly('quarterly', 'Quarterly', 4),
+  halfYearly('half_yearly', 'Half-Yearly', 2),
   annual('annual', 'Annual', 1);
+
+  const InterestRateBasis(this.dbValue, this.label, this.periodsPerYear);
+  final String dbValue;
+  final String label;
+  final int periodsPerYear;
+
+  /// Converts a stated rate in bps (e.g. 150 = 1.50% per [this] basis)
+  /// to the nominal annual rate in bps (e.g. 1800 = 18.00% p.a.).
+  int toAnnualBps(int statedRateBps) => statedRateBps * periodsPerYear;
+
+  static InterestRateBasis fromDb(String? value) =>
+      InterestRateBasis.values.firstWhere(
+        (e) => e.dbValue == value,
+        orElse: () => InterestRateBasis.annual,
+      );
+}
+
+enum PaymentFrequency {
+  daily('daily', 'Daily', 365),
+  weekly('weekly', 'Weekly', 52),
+  biweekly('biweekly', 'Biweekly', 26),
+  monthly('monthly', 'Monthly', 12),
+  quarterly('quarterly', 'Quarterly', 4),
+  halfYearly('half_yearly', 'Half-Yearly', 2),
+  annual('annual', 'Yearly', 1);
 
   const PaymentFrequency(this.dbValue, this.label, this.periodsPerYear);
   final String dbValue;
   final String label;
   final int periodsPerYear;
+
+  int scheduledPaymentCount(int termMonths) {
+    if (termMonths <= 0) return 0;
+    return switch (this) {
+      PaymentFrequency.daily => ((termMonths * 365) / 12).round().clamp(
+        1,
+        36500,
+      ),
+      PaymentFrequency.weekly => ((termMonths * 52) / 12).round().clamp(
+        1,
+        10400,
+      ),
+      PaymentFrequency.biweekly => ((termMonths * 26) / 12).round().clamp(
+        1,
+        5200,
+      ),
+      PaymentFrequency.monthly => termMonths,
+      PaymentFrequency.quarterly => (termMonths / 3).ceil().clamp(1, 1200),
+      PaymentFrequency.halfYearly => (termMonths / 6).ceil().clamp(1, 600),
+      PaymentFrequency.annual => (termMonths / 12).ceil().clamp(1, 300),
+    };
+  }
+
+  DateTime addInterval(DateTime base, int steps) {
+    final b = base.toUtc();
+    return switch (this) {
+      PaymentFrequency.daily => b.add(Duration(days: steps)),
+      PaymentFrequency.weekly => b.add(Duration(days: steps * 7)),
+      PaymentFrequency.biweekly => b.add(Duration(days: steps * 14)),
+      PaymentFrequency.monthly => DateTime.utc(b.year, b.month + steps, b.day),
+      PaymentFrequency.quarterly => DateTime.utc(
+        b.year,
+        b.month + (steps * 3),
+        b.day,
+      ),
+      PaymentFrequency.halfYearly => DateTime.utc(
+        b.year,
+        b.month + (steps * 6),
+        b.day,
+      ),
+      PaymentFrequency.annual => DateTime.utc(b.year + steps, b.month, b.day),
+    };
+  }
 
   static PaymentFrequency fromDb(String value) =>
       PaymentFrequency.values.firstWhere(
@@ -889,18 +968,127 @@ class LoanRepaymentEntity extends Equatable {
   ];
 }
 
+class GoldCollateralItem extends Equatable {
+  const GoldCollateralItem({required this.name, this.grams, this.notes});
+
+  final String name;
+  final double? grams;
+  final String? notes;
+
+  Map<String, dynamic> toJson() => {
+    'name': name,
+    if (grams != null) 'grams': grams,
+    if (notes != null && notes!.isNotEmpty) 'notes': notes,
+  };
+
+  factory GoldCollateralItem.fromJson(Map<String, dynamic> m) =>
+      GoldCollateralItem(
+        name: (m['name'] as String?) ?? '',
+        grams: (m['grams'] as num?)?.toDouble(),
+        notes: m['notes'] as String?,
+      );
+
+  @override
+  List<Object?> get props => [name, grams, notes];
+}
+
+class LoanCollateral extends Equatable {
+  const LoanCollateral({
+    this.goldTotalGrams,
+    this.goldItems = const [],
+    this.documentDetails,
+  });
+
+  final double? goldTotalGrams;
+  final List<GoldCollateralItem> goldItems;
+  final String? documentDetails;
+
+  bool get isEmpty =>
+      (goldTotalGrams == null || goldTotalGrams! <= 0) &&
+      goldItems.isEmpty &&
+      (documentDetails == null || documentDetails!.trim().isEmpty);
+
+  String? toJsonString() {
+    if (isEmpty) return null;
+    return jsonEncode({
+      if (goldTotalGrams != null) 'goldTotalGrams': goldTotalGrams,
+      if (goldItems.isNotEmpty)
+        'goldItems': goldItems.map((i) => i.toJson()).toList(),
+      if (documentDetails != null && documentDetails!.trim().isNotEmpty)
+        'documentDetails': documentDetails!.trim(),
+    });
+  }
+
+  static LoanCollateral? fromJsonString(String? raw) {
+    if (raw == null || raw.trim().isEmpty) return null;
+    try {
+      final decoded = jsonDecode(raw);
+      if (decoded is! Map) return null;
+      final itemsRaw = decoded['goldItems'];
+      final items = itemsRaw is List
+          ? itemsRaw
+                .whereType<Map>()
+                .map(
+                  (m) => GoldCollateralItem.fromJson(
+                    m.map((k, v) => MapEntry(k.toString(), v)),
+                  ),
+                )
+                .where((i) => i.name.trim().isNotEmpty)
+                .toList()
+          : const <GoldCollateralItem>[];
+      final col = LoanCollateral(
+        goldTotalGrams: (decoded['goldTotalGrams'] as num?)?.toDouble(),
+        goldItems: items,
+        documentDetails: decoded['documentDetails'] as String?,
+      );
+      return col.isEmpty ? null : col;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  String toSummary() {
+    final parts = <String>[];
+    if (goldTotalGrams != null && goldTotalGrams! > 0) {
+      parts.add('${goldTotalGrams!.toStringAsFixed(2)} g gold');
+    }
+    if (goldItems.isNotEmpty) {
+      parts.add(
+        goldItems
+            .map(
+              (i) => i.grams != null && i.grams! > 0
+                  ? '${i.name} (${i.grams!.toStringAsFixed(2)}g)'
+                  : i.name,
+            )
+            .join(', '),
+      );
+    }
+    if (documentDetails != null && documentDetails!.trim().isNotEmpty) {
+      parts.add(documentDetails!.trim());
+    }
+    return parts.join(' • ');
+  }
+
+  @override
+  List<Object?> get props => [goldTotalGrams, goldItems, documentDetails];
+}
+
 class LoanEntity extends Equatable {
   const LoanEntity({
     required this.id,
     required this.name,
     required this.loanType,
     this.institution,
+    this.accountNumber,
+    this.countryName,
     this.accountId,
     this.personId,
     this.householdId,
     required this.currencyCode,
     required this.principal,
     required this.annualRateBps,
+    this.rateBasis = InterestRateBasis.annual,
+    this.statedRateBps,
     required this.method,
     this.accrualFrequency = PaymentFrequency.monthly,
     this.paymentFrequency = PaymentFrequency.monthly,
@@ -910,6 +1098,7 @@ class LoanEntity extends Equatable {
     this.endDate,
     this.nextDueDate,
     this.status = LoanStatus.active,
+    this.collateral,
     this.notes,
     this.repayments = const [],
     required this.createdAt,
@@ -920,14 +1109,22 @@ class LoanEntity extends Equatable {
   final String name;
   final LoanType loanType;
   final String? institution;
+  final String? accountNumber;
+  final String? countryName;
   final String? accountId;
   final String? personId;
   final String? householdId;
   final String currencyCode;
   final Money principal;
 
-  /// Annual interest rate in basis points (e.g. 1050 = 10.50%).
+  /// Effective/nominal annual interest rate in basis points (e.g. 1050 = 10.50% p.a.).
   final int annualRateBps;
+
+  /// Original rate basis chosen by user (Daily, Monthly, Quarterly, Annual, etc.).
+  final InterestRateBasis rateBasis;
+
+  /// Stated rate in basis points in [rateBasis] (e.g. 150 = 1.50% per month).
+  final int? statedRateBps;
   final LoanInterestMethod method;
   final PaymentFrequency accrualFrequency;
   final PaymentFrequency paymentFrequency;
@@ -937,10 +1134,14 @@ class LoanEntity extends Equatable {
   final DateTime? endDate;
   final DateTime? nextDueDate;
   final LoanStatus status;
+  final LoanCollateral? collateral;
   final String? notes;
   final List<LoanRepaymentEntity> repayments;
   final DateTime createdAt;
   final DateTime updatedAt;
+
+  /// Exact stated rate bps falling back to [annualRateBps] for legacy rows.
+  int get effectiveStatedRateBps => statedRateBps ?? annualRateBps;
 
   @override
   List<Object?> get props => [

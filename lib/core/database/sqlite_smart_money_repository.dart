@@ -526,6 +526,8 @@ class SqliteSmartMoneyRepository implements SmartMoneyRepository {
           name: r['name'] as String,
           loanType: LoanType.fromDb(r['loan_type'] as String),
           institution: r['institution'] as String?,
+          accountNumber: r['account_number'] as String?,
+          countryName: r['country_name'] as String?,
           accountId: r['account_id'] as String?,
           personId: r['person_id'] as String?,
           householdId: r['household_id'] as String?,
@@ -535,6 +537,8 @@ class SqliteSmartMoneyRepository implements SmartMoneyRepository {
             code,
           ),
           annualRateBps: r['annual_rate_bps'] as int,
+          rateBasis: InterestRateBasis.fromDb(r['rate_basis'] as String?),
+          statedRateBps: r['stated_rate_bps'] as int?,
           method: LoanInterestMethod.fromDb(r['method'] as String),
           accrualFrequency: PaymentFrequency.fromDb(
             r['accrual_frequency'] as String,
@@ -552,6 +556,9 @@ class SqliteSmartMoneyRepository implements SmartMoneyRepository {
               ? null
               : _parseDt(r['next_due_date'] as String),
           status: LoanStatus.fromDb(r['status'] as String),
+          collateral: LoanCollateral.fromJsonString(
+            r['collateral_json'] as String?,
+          ),
           notes: r['notes'] as String?,
           repayments: repsByLoan[id] ?? const [],
           createdAt: _parseDt(r['created_at'] as String),
@@ -2600,18 +2607,24 @@ class SqliteSmartMoneyRepository implements SmartMoneyRepository {
     required String name,
     required LoanType loanType,
     String? institution,
+    String? accountNumber,
+    String? countryName,
     String? accountId,
     String? personId,
     String? householdId,
     required String currencyCode,
     required Money principal,
     required int annualRateBps,
+    InterestRateBasis rateBasis = InterestRateBasis.annual,
+    int? statedRateBps,
     required LoanInterestMethod method,
     PaymentFrequency accrualFrequency = PaymentFrequency.monthly,
     PaymentFrequency paymentFrequency = PaymentFrequency.monthly,
     required int termMonths,
     required DateTime startDate,
+    DateTime? endDate,
     DateTime? nextDueDate,
+    LoanCollateral? collateral,
     String? notes,
   }) async {
     final trimmed = name.trim();
@@ -2635,23 +2648,28 @@ class SqliteSmartMoneyRepository implements SmartMoneyRepository {
       termMonths: termMonths,
       method: method,
       frequency: paymentFrequency,
+      compoundingFrequency: accrualFrequency,
     );
-    final endDate = DateTime.utc(
-      startDate.year,
-      startDate.month + termMonths,
-      startDate.day,
-    );
-    final due =
-        nextDueDate?.toUtc() ??
+    final computedEndDate =
+        endDate?.toUtc() ??
         DateTime.utc(
           startDate.year,
-          startDate.month + (12 ~/ paymentFrequency.periodsPerYear),
+          startDate.month + termMonths,
           startDate.day,
         );
+    final due =
+        nextDueDate?.toUtc() ?? paymentFrequency.addInterval(startDate, 1);
 
     try {
       final now = DateTime.now().toUtc();
       final loanId = id ?? _uuid.v4();
+      final cleanAccNo = accountNumber?.trim().isEmpty == true
+          ? null
+          : accountNumber?.trim();
+      final cleanCountry = countryName?.trim().isEmpty == true
+          ? null
+          : countryName?.trim();
+      final colJson = collateral?.toJsonString();
       await _db.transaction((txn) async {
         final data = {
           'name': trimmed,
@@ -2659,20 +2677,25 @@ class SqliteSmartMoneyRepository implements SmartMoneyRepository {
           'institution': institution?.trim().isEmpty == true
               ? null
               : institution?.trim(),
+          'account_number': cleanAccNo,
+          'country_name': cleanCountry,
           'account_id': accountId,
           'person_id': personId,
           'household_id': householdId,
           'currency_code': code,
           'principal_minor': principal.minorUnits.toString(),
           'annual_rate_bps': annualRateBps,
+          'rate_basis': rateBasis.dbValue,
+          'stated_rate_bps': statedRateBps ?? annualRateBps,
           'method': method.dbValue,
           'accrual_frequency': accrualFrequency.dbValue,
           'payment_frequency': paymentFrequency.dbValue,
           'term_months': termMonths,
           'emi_minor': emi.minorUnits.toString(),
           'start_date': startDate.toUtc().toIso8601String(),
-          'end_date': endDate.toIso8601String(),
+          'end_date': computedEndDate.toIso8601String(),
           'next_due_date': due.toIso8601String(),
+          'collateral_json': colJson,
           'notes': notes?.trim().isEmpty == true ? null : notes?.trim(),
           'updated_at': now.toIso8601String(),
         };
@@ -2708,20 +2731,25 @@ class SqliteSmartMoneyRepository implements SmartMoneyRepository {
           name: trimmed,
           loanType: loanType,
           institution: institution?.trim(),
+          accountNumber: cleanAccNo,
+          countryName: cleanCountry,
           accountId: accountId,
           personId: personId,
           householdId: householdId,
           currencyCode: code,
           principal: principal,
           annualRateBps: annualRateBps,
+          rateBasis: rateBasis,
+          statedRateBps: statedRateBps ?? annualRateBps,
           method: method,
           accrualFrequency: accrualFrequency,
           paymentFrequency: paymentFrequency,
           termMonths: termMonths,
           emi: emi,
           startDate: startDate.toUtc(),
-          endDate: endDate,
+          endDate: computedEndDate,
           nextDueDate: due,
+          collateral: collateral,
           notes: notes?.trim(),
           createdAt: now,
           updatedAt: now,

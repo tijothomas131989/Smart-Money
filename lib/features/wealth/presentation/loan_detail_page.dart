@@ -121,12 +121,56 @@ class LoanDetailPage extends ConsumerWidget {
                         ],
                       ),
                       Text(
-                        '${loan.loanType.label}${loan.institution != null ? ' • ${loan.institution}' : ''} • ${(loan.annualRateBps / 100).toStringAsFixed(2)}% • ${loan.method.label}',
+                        [
+                          loan.loanType.label,
+                          if (loan.institution != null) loan.institution!,
+                          if (loan.accountNumber != null)
+                            'A/C: ${loan.accountNumber!}',
+                          if (loan.countryName != null) loan.countryName!,
+                          '${(loan.effectiveStatedRateBps / 100).toStringAsFixed(2)}% ${loan.rateBasis.label}'
+                              '${loan.rateBasis != InterestRateBasis.annual ? ' (${(loan.annualRateBps / 100).toStringAsFixed(2)}% p.a.)' : ''}',
+                          loan.method.label,
+                          'Comp: ${loan.accrualFrequency.label}',
+                          'Pay: ${loan.paymentFrequency.label}',
+                        ].join(' • '),
                         style: TextStyle(
-                          fontSize: 11,
+                          fontSize: 10.5,
                           color: tokens.textSecondary,
                         ),
                       ),
+                      const SizedBox(height: 3),
+                      Text(
+                        'Term: ${loan.termMonths} months  •  ${DateFormat(dateFmt).format(loan.startDate.toLocal())} → ${loan.endDate != null ? DateFormat(dateFmt).format(loan.endDate!.toLocal()) : '—'}',
+                        style: TextStyle(
+                          fontSize: 10.2,
+                          color: tokens.textSecondary,
+                        ),
+                      ),
+                      if (loan.collateral != null &&
+                          !loan.collateral!.isEmpty) ...[
+                        const SizedBox(height: 6),
+                        Container(
+                          width: double.infinity,
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 9,
+                            vertical: 6,
+                          ),
+                          decoration: BoxDecoration(
+                            color: tokens.primary.withValues(
+                              alpha: tokens.isDark ? 0.2 : 0.08,
+                            ),
+                            borderRadius: BorderRadius.circular(8),
+                          ),
+                          child: Text(
+                            '${loan.loanType == LoanType.gold ? 'Pledged Gold' : 'Collateral / Docs'}: ${loan.collateral!.toSummary()}',
+                            style: TextStyle(
+                              fontSize: 10.5,
+                              fontWeight: FontWeight.w600,
+                              color: tokens.textPrimary,
+                            ),
+                          ),
+                        ),
+                      ],
                       const SizedBox(height: 8),
                       Row(
                         children: [
@@ -197,8 +241,18 @@ class LoanDetailPage extends ConsumerWidget {
                         spacing: 6,
                         runSpacing: 6,
                         children: [
-                          if (loan.status == LoanStatus.active)
+                          if (loan.status == LoanStatus.active) ...[
                             FilledButton.icon(
+                              onPressed: () => context.push(
+                                '/forms/transaction?type=transfer&loanId=${loan.id}',
+                              ),
+                              icon: const Icon(
+                                Icons.swap_horiz_rounded,
+                                size: 16,
+                              ),
+                              label: const Text('Transfer from Account'),
+                            ),
+                            FilledButton.tonalIcon(
                               onPressed: () => context.push(
                                 '/forms/loan-repayment?loanId=${loan.id}',
                               ),
@@ -208,6 +262,7 @@ class LoanDetailPage extends ConsumerWidget {
                               ),
                               label: const Text('Record Repayment'),
                             ),
+                          ],
                           OutlinedButton.icon(
                             onPressed: () async {
                               final next = loan.status == LoanStatus.archived
@@ -483,18 +538,25 @@ class LoanDetailPage extends ConsumerWidget {
                       name: nameCtrl.text,
                       loanType: type,
                       institution: instCtrl.text,
+                      accountNumber: loan.accountNumber,
+                      countryName: loan.countryName,
                       accountId: loan.accountId,
                       personId: loan.personId,
                       householdId: loan.householdId,
                       currencyCode: loan.currencyCode,
                       principal: loan.principal,
                       annualRateBps: (rate.toDisplayDouble() * 100).round(),
+                      rateBasis: loan.rateBasis,
+                      statedRateBps: loan.rateBasis == InterestRateBasis.annual
+                          ? (rate.toDisplayDouble() * 100).round()
+                          : loan.statedRateBps,
                       method: loan.method,
                       accrualFrequency: loan.accrualFrequency,
                       paymentFrequency: loan.paymentFrequency,
                       termMonths: term,
                       startDate: loan.startDate,
                       nextDueDate: loan.nextDueDate,
+                      collateral: loan.collateral,
                       notes: notesCtrl.text,
                     );
                 if (!ctx.mounted) return;

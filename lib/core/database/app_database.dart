@@ -10,7 +10,7 @@ import '../logging/app_logger.dart';
 class AppDatabase {
   AppDatabase._(this.db, this.pathLabel, this.schemaVersion);
 
-  static const int currentSchemaVersion = 1;
+  static const int currentSchemaVersion = 2;
   static const String _dbFileName = 'smart_money.db';
 
   final Database db;
@@ -86,10 +86,29 @@ class AppDatabase {
         case 1:
           await _createSchemaV1(db);
           break;
+        case 2:
+          await _migrateV1ToV2(db);
+          break;
         default:
           throw StateError('Unknown database migration version: $v');
       }
     }
+  }
+
+  static Future<void> _migrateV1ToV2(Database db) async {
+    final info = await db.rawQuery('PRAGMA table_info(loans)');
+    final cols = {for (final r in info) r['name'] as String};
+    Future<void> addCol(String name, String def) async {
+      if (!cols.contains(name)) {
+        await db.execute('ALTER TABLE loans ADD COLUMN $name $def');
+      }
+    }
+
+    await addCol('account_number', 'TEXT');
+    await addCol('country_name', 'TEXT');
+    await addCol('rate_basis', "TEXT NOT NULL DEFAULT 'annual'");
+    await addCol('stated_rate_bps', 'INTEGER');
+    await addCol('collateral_json', 'TEXT');
   }
 
   static Future<void> _createSchemaV1(Database db) async {
@@ -352,12 +371,16 @@ class AppDatabase {
         name TEXT NOT NULL,
         loan_type TEXT NOT NULL,
         institution TEXT,
+        account_number TEXT,
+        country_name TEXT,
         account_id TEXT REFERENCES accounts(id) ON DELETE SET NULL,
         person_id TEXT REFERENCES people(id) ON DELETE SET NULL,
         household_id TEXT REFERENCES households(id) ON DELETE SET NULL,
         currency_code TEXT NOT NULL REFERENCES currencies(code),
         principal_minor TEXT NOT NULL,
         annual_rate_bps INTEGER NOT NULL,
+        rate_basis TEXT NOT NULL DEFAULT 'annual',
+        stated_rate_bps INTEGER,
         method TEXT NOT NULL,
         accrual_frequency TEXT NOT NULL DEFAULT 'monthly',
         payment_frequency TEXT NOT NULL DEFAULT 'monthly',
@@ -367,6 +390,7 @@ class AppDatabase {
         end_date TEXT,
         next_due_date TEXT,
         status TEXT NOT NULL DEFAULT 'active',
+        collateral_json TEXT,
         notes TEXT,
         created_at TEXT NOT NULL,
         updated_at TEXT NOT NULL
